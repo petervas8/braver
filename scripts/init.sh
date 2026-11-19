@@ -12,4 +12,4 @@ fi
 braver_container_up
 braver_exec_batch "pnpm run init --no-history"
 podman exec -u root -w "$BRAVER_ROOT/src" "$BRAVER_CONTAINER" \
-  bash -lc "./build/install-build-deps.sh --no-prompt --no-arm --no-chromeos-fonts --no-nacl || ./build/install-build-deps.sh --no-prompt --no-arm --no-chromeos-fonts"
+  bash -lc "apt-get update && ./build/install-build-deps.sh --no-prompt --no-arm --no-chromeos-fonts --no-syms"
