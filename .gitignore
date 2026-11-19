@@ -1,3 +1,9 @@
 # Chromium checkout, brave-core (own repo), build output and caches.
 /src/
 /.home/
+# gclient state and caches.
+/.gclient
+/.gclient_*
+/.gcs_entries
+/.cipd/
+/_bad_scm/
