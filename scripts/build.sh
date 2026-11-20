@@ -8,4 +8,15 @@ source "$(dirname "$0")/env.sh"
 config="${1:-Component}"
 shift || true
 jobs="${BRAVER_JOBS:-4}"
-braver_exec_batch "SISO_LIMITS=local=$jobs CARGO_BUILD_JOBS=2 GOFLAGS=-p=2 pnpm run build $config $*"
+extra=()
+if [[ "$config" == "Release" ]]; then
+  # Official builds require Brave's private service keys. Braver has none, so
+  # placeholders satisfy the checks; those services stay unavailable.
+  for key in brave_services_key service_key_aichat service_key_search \
+      service_key_stt; do
+    extra+=(--gn "$key:braver-no-key")
+  done
+  # The ThinLTO link uses all 24 threads by default and runs out of memory.
+  extra+=(--gn "thinlto_jobs:${BRAVER_LINK_JOBS:-4}")
+fi
+braver_exec_batch "SISO_LIMITS=local=$jobs CARGO_BUILD_JOBS=2 GOFLAGS=-p=2 pnpm run build $config ${extra[*]} $*"
