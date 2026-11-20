@@ -14,6 +14,7 @@ braver_container_up() {
     podman create --name "$BRAVER_CONTAINER" \
       --userns=keep-id \
       --security-opt label=disable \
+      --pids-limit -1 \
       -v "$BRAVER_ROOT:$BRAVER_ROOT" \
       -e HOME="$BRAVER_ROOT/.home" \
       -w "$BRAVE_CORE_DIR" \
