@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # Start the built browser on the host. Uses a separate profile
 # (~/.config/BraveSoftware/Brave-Browser-Development), so it runs beside an
-# installed Brave. Usage: scripts/run.sh [Component|Release|Static|Debug] [args]
+# installed Brave.
+#
+# Usage: scripts/run.sh [debug|Release|Component|Static|Debug] [browser args]
+#   (none)  the Release build, for everyday browsing
+#   debug   the Component build: DCHECKs on, so failed checks crash the page
+#           and print a stack trace here
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
-config="${1:-Component}"
-shift || true
+config="Release"
+case "${1:-}" in
+  debug) config="Component"; shift ;;
+  Release|Component|Static|Debug) config="$1"; shift ;;
+esac
+if [[ ! -x "$BRAVER_ROOT/src/out/$config/brave" ]]; then
+  echo "No $config build; run scripts/build.sh $config first." >&2
+  exit 1
+fi
 profile="${BRAVER_PROFILE:-$HOME/.config/BraveSoftware/Brave-Browser-Development}"
 components_from="${BRAVER_COMPONENTS_FROM:-$HOME/.config/BraveSoftware/Brave-Browser}"
 

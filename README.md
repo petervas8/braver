@@ -35,7 +35,9 @@ Needs `podman`, about 120 GB of disk and several hours for the first build.
 scripts/init.sh             # first time: clone, download Chromium, install deps
 scripts/sync.sh             # later re-syncs (avoids a stalled Chromium fetch)
 scripts/build.sh            # Component build into src/out/Component
-scripts/run.sh              # start it on the host
+scripts/build.sh Release    # Release build into src/out/Release (slow link)
+scripts/run.sh              # start the Release build on the host
+scripts/run.sh debug        # start the Component build (DCHECKs on)
 scripts/test.sh brave_unit_tests --filter='BraverGroupTabUtils*:BraveTabPrefs*'
 scripts/test.sh brave_browser_tests --filter='GroupTabStripView*'
 ```
