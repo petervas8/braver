@@ -11,18 +11,20 @@ tab layout:
   are horizontal. It disappears when the active tab is not in a group.
 - **New tab in group: `Alt+Shift+N`.** Opens at the group's default URL, else
   the URL of the group's first tab, else the new tab page. Outside a group it
-  opens a normal new tab. Set the default URL in the group's edit bubble
-  (right-click the group). `Ctrl+T` inside a group does the same.
+  opens a normal new tab. Set the default URL in the group panel (see
+  below). `Ctrl+T` inside a group does the same.
 - **Last-used order in a group: `Alt+Shift+Right` / `Alt+Shift+Left`.** Steps
   through the active group's tabs from most to least recently used, like
   Alt+Tab for one group.
 - **Numbered tabs.** `Alt+1..8` pick tabs in the group strip and `Alt+9` its
   last tab. With the group strip on, `Ctrl+1..9` count each group in the main
   strip as one row.
-- **Global group shortcuts.** `brave --braver-group=<title>` focuses the
-  group with that title, else reopens a saved group of that name, else
-  creates it at its default URL. It starts the browser first if needed. Bind
-  it to a key on KDE Plasma with `scripts/group-shortcut.sh` (see below).
+- **Global group shortcuts.** A key that works from any app and opens a tab
+  group: it focuses the group with that title, else reopens a saved group of
+  that name, else creates it at its default URL, starting the browser first
+  if needed. Set it in the group panel or with `scripts/group-shortcut.sh`
+  (KDE Plasma only, see below). The same works from a shell:
+  `scripts/run.sh --braver-group=<title>`.
 
 Switch axes with the "Use vertical tabs" toggle or its command. Turn the group
 strip off in Settings → Appearance → Tabs → "Show a group's tabs in their own
@@ -48,28 +50,121 @@ scripts/build.sh            # Component build into src/out/Component
 scripts/build.sh Release    # Release build into src/out/Release (slow link)
 scripts/run.sh              # start the Release build on the host
 scripts/run.sh debug        # start the Component build (DCHECKs on)
-scripts/test.sh brave_unit_tests --filter='BraverGroupTab*:BraveTabPrefs*'
-scripts/test.sh brave_browser_tests --filter='GroupTabStripView*:BraverGroupLauncher*'
+scripts/test.sh brave_unit_tests --filter='BraverGroup*:BraveTabPrefs*'
+scripts/test.sh brave_browser_tests --filter='GroupTabStripView*:BraverGroup*'
 ```
 
-The build uses its own profile folder,
+`scripts/build.sh` only recompiles what changed, but a Release build always
+ends with a slow ThinLTO link. To try a change sooner, build and run the
+Component build. `BRAVER_JOBS` (default 4) and `BRAVER_LINK_JOBS` (default 4)
+set how many compile and link jobs run at once; raise them only with memory
+to spare.
+
+## Run
+
+```bash
+scripts/run.sh                    # Release build, separate profile
+scripts/run.sh debug              # Component build, separate profile
+scripts/run.sh --braver-group=Mail    # extra arguments go to the browser
+```
+
+Close Braver before starting a newly built binary. While it runs, a new
+`scripts/run.sh` only opens a window in the running browser.
+
+### Separate profile (default)
+
+Braver uses its own profile folder,
 `~/.config/BraveSoftware/Brave-Browser-Development`, so it runs beside an
-installed Brave.
+installed Brave and cannot damage its data. Choose another folder with
+`BRAVER_PROFILE`:
+
+```bash
+BRAVER_PROFILE=~/braver-test scripts/run.sh
+```
+
+Each start copies the ad-block lists and other components that the installed
+Brave has downloaded into this folder (Braver cannot download them itself).
+This happens only while Braver is closed, and never removes anything.
+
+### Your Brave profile
+
+To use the bookmarks, tabs, history, extensions and logins of the installed
+Brave, point `BRAVER_PROFILE` at its profile folder:
+
+```bash
+BRAVER_PROFILE=~/.config/BraveSoftware/Brave-Browser scripts/run.sh
+```
+
+Before you do:
+
+- **Quit Brave first.** Only one browser can use a profile at a time. If Brave
+  is running, the command above opens a window in Brave, not in Braver. The
+  same happens the other way round: starting Brave while Braver has the
+  profile opens a Braver window.
+- **Back up the profile.** Braver is based on Chromium 156. When the
+  installed Brave is newer (check `brave-browser --version`), Braver opens a
+  profile written by a newer version, which Chromium does not support. Parts
+  of it may fail to load or be changed in ways the newer Brave then has to
+  repair.
+  ```bash
+  cp -a ~/.config/BraveSoftware/Brave-Browser ~/Brave-Browser.backup
+  ```
+- **Or use a copy** to try it without touching Brave's data:
+  ```bash
+  cp -a ~/.config/BraveSoftware/Brave-Browser ~/braver-profile
+  BRAVER_PROFILE=~/braver-profile scripts/run.sh
+  ```
+
+Services that need Brave's private keys, such as Leo, stay unavailable in
+Braver. To pick a profile inside the folder (as in Brave's profile menu), add
+`--profile-directory="Profile 1"`.
+
+## Tab group panel
+
+Right-click a group in the tab strip to open its panel. Under the group name,
+Braver adds two fields:
+
+- **Default URL for new tabs.** Tabs opened with `Alt+Shift+N` or `Ctrl+T`
+  inside the group start here. Leave it empty to use the URL of the group's
+  first tab.
+- **Global shortcut** (Linux, KDE Plasma). Click the field and press a key
+  combination, such as `Meta+N`. It needs at least one of Ctrl, Alt, Shift or
+  Meta. The key then opens this group from any app (see below).
+  - `Backspace` or `Delete` removes the shortcut.
+  - `Tab` moves to the next field; `Escape` or `Enter` closes the panel.
+  - If another app already uses the key, the field says which one; nothing
+    changes.
+  - The shortcut belongs to the group's title in this profile. Renaming the
+    group shows the shortcut of the new title, if any; the old title keeps
+    its key, so remove the shortcut before renaming to free it. A group
+    without a title cannot have one.
 
 ## Global group shortcuts (KDE Plasma)
+
+A global shortcut is a launcher,
+`~/.local/share/applications/braver-group-*.desktop`, named "Braver: <title>",
+that starts Braver with `--braver-group=<title>`, plus a key bound to it in
+KDE's shortcut service. Titles match as in the browser: trimmed and
+case-insensitive.
+
+**From the browser:** set the key in the group panel. The launcher opens the
+same profile folder and profile the browser was using, through
+`scripts/run.sh` when the browser was started with it. This is the only way
+to get a shortcut for your Brave profile.
+
+**From a shell:**
 
 ```bash
 scripts/group-shortcut.sh add Notion --key Meta+N    # launcher + global key
 scripts/group-shortcut.sh add Mail --profile "Profile 1"
-scripts/group-shortcut.sh list
+scripts/group-shortcut.sh list                       # also lists panel shortcuts
 scripts/group-shortcut.sh remove Notion
 ```
 
-Each group gets a launcher, `~/.local/share/applications/braver-group-*.desktop`,
-named "Braver: <title>", that runs `scripts/run.sh --braver-group=<title>`.
-Without `--key`, bind that launcher in System Settings → Keyboard → Shortcuts
-→ Add New → Application. Titles match as in the browser: trimmed and
-case-insensitive.
+These launchers run `scripts/run.sh` without `BRAVER_PROFILE`, so they always
+open the separate profile. Without `--key`, bind the launcher in System
+Settings → Keyboard → Shortcuts → Add New → Application. Remove shortcuts set
+in the panel from the panel; `remove` only finds the script's own launchers.
 
 ## Where the changes are
 
