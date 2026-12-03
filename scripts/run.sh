@@ -44,6 +44,10 @@ if [[ -d "$components_from" ]] && ! profile_in_use; then
   done
 fi
 
+# Global group shortcuts set in the browser write launchers that run this
+# script (see braver_group_global_shortcut_linux.cc).
+export BRAVER_LAUNCHER="$BRAVER_ROOT/scripts/run.sh"
+
 # Official builds choose the profile from the install's channel at runtime and
 # would share the installed Brave's profile, so always pass it explicitly.
 exec "$BRAVER_ROOT/src/out/$config/brave" --user-data-dir="$profile" "$@"
