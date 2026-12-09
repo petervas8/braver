@@ -19,4 +19,5 @@ if [[ "$config" == "Release" ]]; then
   # The ThinLTO link uses all 24 threads by default and runs out of memory.
   extra+=(--gn "thinlto_jobs:${BRAVER_LINK_JOBS:-4}")
 fi
-braver_exec_batch "SISO_LIMITS=local=$jobs CARGO_BUILD_JOBS=2 GOFLAGS=-p=2 pnpm run build $config ${extra[*]} $*"
+# ${extra[*]-}: macOS bash 3.2 treats an empty array as unset under set -u.
+braver_exec_batch "SISO_LIMITS=local=$jobs CARGO_BUILD_JOBS=2 GOFLAGS=-p=2 pnpm run build $config ${extra[*]-} $*"

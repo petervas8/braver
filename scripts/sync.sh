@@ -9,8 +9,7 @@ source "$(dirname "$0")/env.sh"
 chromium_tag="$(cd "$BRAVE_CORE_DIR" && node -p "require('./package.json').config.projects.chrome.tag")"
 chromium_sha="$(git -C "$BRAVER_ROOT/src" rev-parse "refs/tags/$chromium_tag^{commit}")"
 
-braver_container_up
-podman exec -w "$BRAVER_ROOT" "$BRAVER_CONTAINER" bash -lc "
+braver_exec_in "$BRAVER_ROOT" "
   export PATH=$BRAVE_CORE_DIR/vendor/depot_tools:\$PATH DEPOT_TOOLS_UPDATE=0
   gclient sync --nohooks --reset --upstream --force --no-history --revision src@$chromium_sha
   cd $BRAVE_CORE_DIR && pnpm run sync -C false --no-history"

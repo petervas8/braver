@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "peter.vas" <peter.vas@eset.sk>
+Date: Fri, 20 Nov 2026 10:33:36 +0100
+Subject: [PATCH 06/10] Fix group strip layout and teardown; update default-off
+ tests
+
+The horizontal strip prefers (0, h), which Size::IsEmpty() treats as empty,
+so it was never laid out. Stale buttons were destroyed while buttons_ still
+held raw_ptrs to them. Tests that assumed vertical tabs default to off now
+set the pref explicitly.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../ui/tabs/test/vertical_tab_controller_unittest.cc |  7 +++++--
+ .../layout/brave_browser_view_tabbed_layout_impl.cc  |  4 +++-
+ .../views/tabs/group_strip/group_tab_strip_view.cc   |  9 +++++++--
+ .../group_strip/group_tab_strip_view_browsertest.cc  | 12 +++++++++++-
+ .../list_action_modifiers_unittest.cc                |  6 ++++--
+ 5 files changed, 30 insertions(+), 8 deletions(-)
+
+diff --git a/browser/ui/tabs/test/vertical_tab_controller_unittest.cc b/browser/ui/tabs/test/vertical_tab_controller_unittest.cc
+index a20f71f2ca8..a180d95444b 100644
+--- a/browser/ui/tabs/test/vertical_tab_controller_unittest.cc
++++ b/browser/ui/tabs/test/vertical_tab_controller_unittest.cc
+@@ -44,9 +44,10 @@ TEST_F(VerticalTabControllerUnitTest, SupportsBraveVerticalTabsPopupWindow) {
+   EXPECT_FALSE(controller->SupportsBraveVerticalTabs());
+ }
+ 
+-TEST_F(VerticalTabControllerUnitTest, ShouldShowBraveVerticalTabsDefaultOff) {
++// Braver turns vertical tabs on by default.
++TEST_F(VerticalTabControllerUnitTest, ShouldShowBraveVerticalTabsDefaultOn) {
+   auto controller = MakeController();
+-  EXPECT_FALSE(controller->ShouldShowBraveVerticalTabs());
++  EXPECT_TRUE(controller->ShouldShowBraveVerticalTabs());
+ }
+ 
+ TEST_F(VerticalTabControllerUnitTest, ShouldShowBraveVerticalTabsWhenEnabled) {
+@@ -102,6 +103,7 @@ TEST_F(VerticalTabControllerUnitTest, IsFloatingVerticalTabsEnabledDefault) {
+ 
+ TEST_F(VerticalTabControllerUnitTest,
+        IsFloatingVerticalTabsDisabledWhenVerticalTabsOff) {
++  pref_service_.SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
+   auto controller = MakeController();
+   EXPECT_FALSE(controller->IsFloatingVerticalTabsEnabled());
+ }
+@@ -116,6 +118,7 @@ TEST_F(VerticalTabControllerUnitTest,
+ 
+ TEST_F(VerticalTabControllerUnitTest,
+        ShouldShowVerticalTabToggleButtonFalseWhenVerticalTabsOff) {
++  pref_service_.SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
+   auto controller = MakeController();
+   EXPECT_FALSE(controller->ShouldShowVerticalTabToggleButton());
+ }
+diff --git a/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.cc b/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.cc
+index f4635d09a21..a414cd0b328 100644
+--- a/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.cc
++++ b/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.cc
+@@ -527,7 +527,9 @@ void BraveBrowserViewTabbedLayoutImpl::CalculateGroupTabStripLayout(
+ 
+   auto* contents_layout = layout.GetLayoutFor(views().multi_contents_view);
+   const gfx::Size preferred = strip->GetPreferredSize();
+-  if (!contents_layout || !strip->GetVisible() || preferred.IsEmpty() ||
++  // The strip prefers one dimension only, so Size::IsEmpty() is always true.
++  const bool has_size = preferred.width() > 0 || preferred.height() > 0;
++  if (!contents_layout || !strip->GetVisible() || !has_size ||
+       delegate().IsFullscreenForTab()) {
+     layout.AddChild(strip, gfx::Rect(), false);
+     return;
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc b/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
+index 6538f84324c..97b72de1672 100644
+--- a/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
++++ b/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
+@@ -349,10 +349,15 @@ void GroupTabStripView::Update() {
+             std::make_unique<GroupTabButton>(this, tab)));
+       }
+     }
+-    for (auto& stale : buttons_) {
+-      viewport_->RemoveChildViewT(stale.get());
++    // Drop the raw_ptrs before the stale buttons are destroyed.
++    std::vector<GroupTabButton*> stale;
++    for (auto& button : buttons_) {
++      stale.push_back(button.get());
+     }
+     buttons_ = std::move(new_buttons);
++    for (GroupTabButton* button : stale) {
++      viewport_->RemoveChildViewT(button);
++    }
+     // Keep focus order equal to visual order.
+     for (size_t i = 0; i < buttons_.size(); ++i) {
+       viewport_->ReorderChildView(buttons_[i], i);
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_strip_view_browsertest.cc b/browser/ui/views/tabs/group_strip/group_tab_strip_view_browsertest.cc
+index 11513e23292..a0faba727fd 100644
+--- a/browser/ui/views/tabs/group_strip/group_tab_strip_view_browsertest.cc
++++ b/browser/ui/views/tabs/group_strip/group_tab_strip_view_browsertest.cc
+@@ -26,6 +26,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_test.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "ui/views/test/views_test_utils.h"
+ 
+ class GroupTabStripViewBrowserTest : public InProcessBrowserTest {
+  public:
+@@ -72,7 +73,11 @@ IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest, ShowsActiveGroupTabs) {
+   Settle();
+ 
+   ASSERT_TRUE(strip()->ShouldShow());
++  views::test::RunScheduledLayout(browser_view());
+   EXPECT_TRUE(strip()->GetVisible());
++  // A row above the page, as wide as the page.
++  EXPECT_EQ(GroupTabStripView::kHorizontalHeight, strip()->height());
++  EXPECT_GT(strip()->width(), 0);
+   const auto& buttons = strip()->buttons_for_testing();
+   ASSERT_EQ(3u, buttons.size());
+   for (int i = 0; i < 3; ++i) {
+@@ -134,7 +139,7 @@ IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest,
+ 
+   chrome::ExecuteCommand(browser(), IDC_WINDOW_NEW_TAB_IN_GROUP);
+ 
+-  EXPECT_EQ(6, model()->count());
++  EXPECT_EQ(5, model()->count());
+   EXPECT_EQ(4, model()->active_index());
+   EXPECT_EQ(group, model()->GetTabGroupForTab(4));
+   EXPECT_EQ(GURL("https://notion.example/"),
+@@ -176,4 +181,9 @@ IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest,
+   EXPECT_FALSE(strip()->IsHorizontal());
+   EXPECT_GT(strip()->GetPreferredSize().width(), 0);
+   EXPECT_EQ(0, strip()->GetPreferredSize().height());
++  // A column beside the page.
++  views::test::RunScheduledLayout(browser_view());
++  EXPECT_TRUE(strip()->GetVisible());
++  EXPECT_EQ(strip()->GetPreferredSize().width(), strip()->width());
++  EXPECT_GT(strip()->height(), 0);
+ }
+diff --git a/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/list_action_modifiers_unittest.cc b/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/list_action_modifiers_unittest.cc
+index 7db23d9ace0..ed3012e91a4 100644
+--- a/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/list_action_modifiers_unittest.cc
++++ b/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/list_action_modifiers_unittest.cc
+@@ -400,8 +400,8 @@ TEST_F(ListActionModifiersUnitTest,
+ }
+ 
+ TEST_F(ListActionModifiersUnitTest,
+-       ApplyBraveSpecificModifications_VerticalTabToggleNotAddedByDefault) {
+-  ASSERT_FALSE(prefs()->GetBoolean(brave_tabs::kVerticalTabsEnabled));
++       ApplyBraveSpecificModifications_VerticalTabToggleNotAddedWhenDisabled) {
++  prefs()->SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
+   auto modified_actions = customize_chrome::ApplyBraveSpecificModifications(
+       web_contents_.get(), GetBasicActions());
+   auto toggle_it = std::ranges::find(
+@@ -446,6 +446,8 @@ TEST_F(ListActionModifiersUnitTest,
+   ASSERT_TRUE(
+       !prefs()->GetBoolean(brave_news::prefs::kBraveNewsDisabledByPolicy));
+ #endif
++  // Braver defaults to vertical tabs; this order is for horizontal tabs.
++  prefs()->SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
+ 
+   auto modified_actions = customize_chrome::ApplyBraveSpecificModifications(
+       web_contents_.get(), GetBasicActions());

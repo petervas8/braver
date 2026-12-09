@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "peter.vas" <peter.vas@eset.sk>
+Date: Fri, 20 Nov 2026 10:51:04 +0100
+Subject: [PATCH 07/10] Start horizontal-tab browser tests from horizontal tabs
+
+These fixtures assume Brave's horizontal default; Braver defaults to
+vertical tabs and the group strip.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../views/frame/brave_browser_view_browsertest.cc  | 11 +++++++++++
+ .../tab_strip_placement_coordinator_browsertest.cc | 11 +++++++++++
+ .../vertical_tab_strip_browsertest.cc              | 14 ++++++++++++++
+ .../vertical_tab_strip_root_view_browsertest.cc    | 14 ++++++++++++++
+ .../ui/views/tabs/brave_tab_strip_browsertest.cc   |  3 +++
+ 5 files changed, 53 insertions(+)
+
+diff --git a/browser/ui/views/frame/brave_browser_view_browsertest.cc b/browser/ui/views/frame/brave_browser_view_browsertest.cc
+index 20093a9b15c..6d3a0f920fd 100644
+--- a/browser/ui/views/frame/brave_browser_view_browsertest.cc
++++ b/browser/ui/views/frame/brave_browser_view_browsertest.cc
+@@ -109,6 +109,17 @@ class TestInfoBarDelegate : public ConfirmInfoBarDelegate {
+ 
+ class BraveBrowserViewTest : public InProcessBrowserTest {
+  public:
++  // Braver defaults to vertical tabs; these tests start from horizontal tabs.
++  // A pref set by a PRE_ test is kept.
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    PrefService* prefs = browser()->GetProfile()->GetPrefs();
++    if (!prefs->HasPrefPath(brave_tabs::kVerticalTabsEnabled)) {
++      prefs->SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
++    }
++    RunScheduledLayouts();
++  }
++
+   BraveBrowserViewTest() = default;
+   ~BraveBrowserViewTest() override = default;
+ 
+diff --git a/browser/ui/views/frame/tab_strip_placement_coordinator_browsertest.cc b/browser/ui/views/frame/tab_strip_placement_coordinator_browsertest.cc
+index 94064783063..7f657ca32de 100644
+--- a/browser/ui/views/frame/tab_strip_placement_coordinator_browsertest.cc
++++ b/browser/ui/views/frame/tab_strip_placement_coordinator_browsertest.cc
+@@ -19,6 +19,17 @@
+ 
+ class TabStripPlacementCoordinatorBrowserTest : public InProcessBrowserTest {
+  protected:
++  // Braver defaults to vertical tabs; these tests start from horizontal tabs.
++  // A pref set by a PRE_ test is kept.
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    PrefService* prefs = browser()->GetProfile()->GetPrefs();
++    if (!prefs->HasPrefPath(brave_tabs::kVerticalTabsEnabled)) {
++      prefs->SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
++    }
++    RunScheduledLayouts();
++  }
++
+   BraveBrowserView* brave_browser_view() {
+     return BraveBrowserView::From(
+         BrowserView::GetBrowserViewForBrowser(browser()));
+diff --git a/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_browsertest.cc b/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_browsertest.cc
+index c759c935703..c4b3155c5dc 100644
+--- a/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_browsertest.cc
++++ b/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_browsertest.cc
+@@ -60,6 +60,7 @@
+ #include "chrome/test/base/in_process_browser_test.h"
+ #include "chrome/test/base/interactive_test_utils.h"
+ #include "chrome/test/base/ui_test_utils.h"
++#include "components/prefs/pref_service.h"
+ #include "components/saved_tab_groups/public/tab_group_sync_service.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "content/public/test/browser_test.h"
+@@ -99,6 +100,19 @@
+ 
+ class VerticalTabStripBrowserTest : public InProcessBrowserTest {
+  public:
++  // Braver defaults to vertical tabs; these tests start from horizontal tabs.
++  // A pref set by a PRE_ test is kept.
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    PrefService* prefs = browser()->GetProfile()->GetPrefs();
++    if (!prefs->HasPrefPath(brave_tabs::kVerticalTabsEnabled)) {
++      prefs->SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
++    }
++    // These tests cover Brave's in-strip group headers.
++    prefs->SetBoolean(brave_tabs::kGroupStripEnabled, false);
++    RunScheduledLayouts();
++  }
++
+   VerticalTabStripBrowserTest() {
+     feature_list_.InitAndEnableFeature(features::kBraveRoundedCornersByDefault);
+   }
+diff --git a/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_root_view_browsertest.cc b/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_root_view_browsertest.cc
+index 73980c62fcc..5acbead3efd 100644
+--- a/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_root_view_browsertest.cc
++++ b/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_root_view_browsertest.cc
+@@ -4,15 +4,18 @@
+  * You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ #include "brave/browser/ui/browser_commands.h"
++#include "brave/browser/ui/tabs/brave_tab_prefs.h"
+ #include "brave/browser/ui/tabs/public/vertical_tab_controller.h"
+ #include "brave/browser/ui/views/frame/brave_browser_view.h"
+ #include "brave/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_container_view.h"
+ #include "brave/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_root_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/tabs/tab_strip.h"
+ #include "chrome/test/base/in_process_browser_test.h"
++#include "components/prefs/pref_service.h"
+ #include "content/public/test/browser_test.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "ui/base/dragdrop/drag_drop_types.h"
+@@ -23,6 +26,17 @@
+ 
+ class VerticalTabStripRootViewBrowserTest : public InProcessBrowserTest {
+  public:
++  // Braver defaults to vertical tabs; these tests start from horizontal tabs.
++  // A pref set by a PRE_ test is kept.
++  void SetUpOnMainThread() override {
++    InProcessBrowserTest::SetUpOnMainThread();
++    PrefService* prefs = browser()->GetProfile()->GetPrefs();
++    if (!prefs->HasPrefPath(brave_tabs::kVerticalTabsEnabled)) {
++      prefs->SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
++    }
++    RunScheduledLayouts();
++  }
++
+   VerticalTabStripRootViewBrowserTest() = default;
+   VerticalTabStripRootViewBrowserTest(
+       const VerticalTabStripRootViewBrowserTest&) = delete;
+diff --git a/browser/ui/views/tabs/brave_tab_strip_browsertest.cc b/browser/ui/views/tabs/brave_tab_strip_browsertest.cc
+index df3ff51a56a..5ee8b08f5dc 100644
+--- a/browser/ui/views/tabs/brave_tab_strip_browsertest.cc
++++ b/browser/ui/views/tabs/brave_tab_strip_browsertest.cc
+@@ -102,6 +102,9 @@ using BraveTabStripCompactModeBrowserTest = InProcessBrowserTest;
+ // Verifies that toggling the compact pref at runtime resizes the tab strip.
+ IN_PROC_BROWSER_TEST_F(BraveTabStripCompactModeBrowserTest,
+                        ResizesWithCompactModeToggle) {
++  // Braver defaults to vertical tabs; compact mode is for horizontal tabs.
++  browser()->GetProfile()->GetPrefs()->SetBoolean(
++      brave_tabs::kVerticalTabsEnabled, false);
+   auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+   auto* local_state = g_browser_process->local_state();
+ 

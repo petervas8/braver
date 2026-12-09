@@ -1,0 +1,756 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "peter.vas" <peter.vas@eset.sk>
+Date: Thu, 19 Nov 2026 12:22:19 +0100
+Subject: [PATCH 01/10] Braver: vertical tabs by default, groups as single
+ rows, new tab in group
+
+- Vertical tabs on by default; new prefs for the group strip and group
+  default URLs.
+- With the group strip on, the main strip draws every group collapsed to one
+  row; clicking it activates the group's last-used tab.
+- New tab in group opens at the group's default URL, else its first tab's
+  URL, else the new tab page, and is bound to Alt+Shift+N.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ browser/ui/BUILD.gn                           |  6 ++
+ .../ui/brave_browser_command_controller.cc    |  3 +-
+ browser/ui/browser_commands.cc                | 52 +++++++++++-
+ browser/ui/browser_commands.h                 | 16 ++++
+ browser/ui/tabs/brave_tab_prefs.cc            | 10 ++-
+ browser/ui/tabs/brave_tab_prefs.h             | 11 +++
+ browser/ui/tabs/brave_tab_prefs_unittest.cc   |  9 ++
+ browser/ui/tabs/braver_group_tab_utils.cc     | 82 +++++++++++++++++++
+ browser/ui/tabs/braver_group_tab_utils.h      | 42 ++++++++++
+ .../tabs/braver_group_tab_utils_unittest.cc   | 62 ++++++++++++++
+ .../ui/views/accelerator_table_unittest.cc    |  6 ++
+ .../brave_browser_tab_strip_controller.cc     | 36 ++++++++
+ .../tabs/brave_browser_tab_strip_controller.h | 11 +++
+ .../ui/views/tabs/brave_tab_group_header.cc   | 27 +++++-
+ .../ui/views/tabs/brave_tab_group_header.h    |  3 +
+ browser/ui/views/tabs/brave_tab_strip.cc      | 32 ++++++++
+ browser/ui/views/tabs/brave_tab_strip.h       |  6 ++
+ .../chrome/browser/ui/accelerator_table.cc    |  6 +-
+ 18 files changed, 411 insertions(+), 9 deletions(-)
+ create mode 100644 browser/ui/tabs/braver_group_tab_utils.cc
+ create mode 100644 browser/ui/tabs/braver_group_tab_utils.h
+ create mode 100644 browser/ui/tabs/braver_group_tab_utils_unittest.cc
+
+diff --git a/browser/ui/BUILD.gn b/browser/ui/BUILD.gn
+index e30f19d4acd..6e7efa639b0 100644
+--- a/browser/ui/BUILD.gn
++++ b/browser/ui/BUILD.gn
+@@ -1608,11 +1608,15 @@ source_set("brave_tab_prefs") {
+   sources = [
+     "tabs/brave_tab_prefs.cc",
+     "tabs/brave_tab_prefs.h",
++    "tabs/braver_group_tab_utils.cc",
++    "tabs/braver_group_tab_utils.h",
+   ]
+   deps = [
++    "//base:i18n",
+     "//brave/browser/ui/tabs:tabs_public",
+     "//chrome/common:constants",
+     "//components/prefs",
++    "//url",
+   ]
+ 
+   if (!is_android) {
+@@ -1629,11 +1633,13 @@ source_set("unit_tests") {
+       "brave_scheme_utils_unittest.cc",
+       "managed_ui_unittest.cc",
+       "tabs/brave_tab_prefs_unittest.cc",
++      "tabs/braver_group_tab_utils_unittest.cc",
+       "views/side_panel/side_panel_web_ui_view_unittest.cc",
+     ]
+     deps = [
+       ":brave_tab_prefs",
+       "//base/test:test_support",
++      "//url",
+       "//brave/browser/ui/tabs:tabs_public",
+       "//brave/components/l10n/common:test_support",
+       "//chrome/browser/ui",
+diff --git a/browser/ui/brave_browser_command_controller.cc b/browser/ui/brave_browser_command_controller.cc
+index f77b1070cae..58857422fa9 100644
+--- a/browser/ui/brave_browser_command_controller.cc
++++ b/browser/ui/brave_browser_command_controller.cc
+@@ -588,7 +588,8 @@ void BraveBrowserCommandController::UpdateCommandsForTabs() {
+   UpdateCommandEnabled(IDC_WINDOW_UNGROUP_GROUP, is_in_group);
+   UpdateCommandEnabled(IDC_WINDOW_REMOVE_TAB_FROM_GROUP, is_in_group);
+   UpdateCommandEnabled(IDC_WINDOW_NAME_GROUP, is_in_group);
+-  UpdateCommandEnabled(IDC_WINDOW_NEW_TAB_IN_GROUP, is_in_group);
++  // Braver: outside a group this opens a normal new tab.
++  UpdateCommandEnabled(IDC_WINDOW_NEW_TAB_IN_GROUP, true);
+   UpdateCommandEnabled(IDC_WINDOW_UNGROUP_ALL_TABS,
+                        brave::CanUngroupAllTabs(&*browser_));
+   UpdateCommandEnabled(IDC_WINDOW_TOGGLE_GROUP_EXPANDED, is_in_group);
+diff --git a/browser/ui/browser_commands.cc b/browser/ui/browser_commands.cc
+index 5af5335bd32..6ea2c012eeb 100644
+--- a/browser/ui/browser_commands.cc
++++ b/browser/ui/browser_commands.cc
+@@ -33,6 +33,7 @@
+ #include "brave/browser/ui/focus_mode/focus_mode_controller.h"
+ #include "brave/browser/ui/sidebar/sidebar_service_factory.h"
+ #include "brave/browser/ui/tabs/brave_tab_prefs.h"
++#include "brave/browser/ui/tabs/braver_group_tab_utils.h"
+ #include "brave/browser/ui/tabs/brave_tab_strip_model.h"
+ #include "brave/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_container_view.h"
+ #include "brave/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.h"
+@@ -684,11 +685,58 @@ void NewTabInGroup(BrowserWindowInterface* browser) {
+   auto* tsm = browser->tab_strip_model();
+   auto group_id = tsm->GetTabGroupForTab(tsm->active_index());
+   if (!group_id) {
++    chrome::NewTab(browser, NewTabTypes::kNewTabCommand);
+     return;
+   }
+ 
+-  const auto tabs = tsm->group_model()->GetTabGroup(*group_id)->ListTabs();
+-  tsm->delegate()->AddTabAt(GURL(), tabs.end(), true, *group_id);
++  const TabGroup* group = tsm->group_model()->GetTabGroup(*group_id);
++  GURL first_tab_url;
++  if (auto* first_tab = group->GetFirstTab();
++      first_tab && first_tab->GetContents()) {
++    first_tab_url = first_tab->GetContents()->GetLastCommittedURL();
++  }
++  const GURL url = braver::ResolveNewGroupTabUrl(
++      braver::GetGroupDefaultUrl(browser->GetProfile()->GetPrefs(),
++                                 group->visual_data()->title()),
++      first_tab_url);
++
++  // An empty URL opens the new tab page.
++  tsm->delegate()->AddTabAt(url, group->ListTabs().end(), true, *group_id);
++}
++
++std::optional<int> GetLastActiveTabIndexInGroup(
++    TabStripModel* model,
++    const tab_groups::TabGroupId& group) {
++  if (!model || !model->group_model() ||
++      !model->group_model()->ContainsTabGroup(group)) {
++    return std::nullopt;
++  }
++
++  std::optional<int> best_index;
++  base::TimeTicks best_time;
++  const gfx::Range range =
++      model->group_model()->GetTabGroup(group)->ListTabs();
++  for (size_t i = range.start(); i < range.end(); ++i) {
++    const int index = static_cast<int>(i);
++    content::WebContents* contents = model->GetWebContentsAt(index);
++    const base::TimeTicks time =
++        contents ? contents->GetLastActiveTimeTicks() : base::TimeTicks();
++    if (!best_index || time > best_time) {
++      best_index = index;
++      best_time = time;
++    }
++  }
++  return best_index;
++}
++
++void ActivateGroup(TabStripModel* model, const tab_groups::TabGroupId& group) {
++  const auto index = GetLastActiveTabIndexInGroup(model, group);
++  if (!index || *index == model->active_index()) {
++    return;
++  }
++  model->ActivateTabAt(
++      *index, TabStripUserGestureDetails(
++                  TabStripUserGestureDetails::GestureType::kMouse));
+ }
+ 
+ bool CanUngroupAllTabs(BrowserWindowInterface* browser) {
+diff --git a/browser/ui/browser_commands.h b/browser/ui/browser_commands.h
+index 44d98b57bcf..03c747e1a44 100644
+--- a/browser/ui/browser_commands.h
++++ b/browser/ui/browser_commands.h
+@@ -34,6 +34,11 @@ class ActionItem;
+ 
+ class BrowserWindowInterface;
+ class Profile;
++class TabStripModel;
++
++namespace tab_groups {
++class TabGroupId;
++}  // namespace tab_groups
+ 
+ namespace brave {
+ 
+@@ -111,8 +116,19 @@ void GroupUngroupedTabs(BrowserWindowInterface* browser);
+ void UngroupCurrentGroup(BrowserWindowInterface* browser);
+ void RemoveTabFromGroup(BrowserWindowInterface* browser);
+ void NameGroup(BrowserWindowInterface* browser);
++// Opens a new tab at the end of the active tab's group, at the group's
++// default URL, else its first tab's URL, else the new tab page. Opens a normal
++// new tab when the active tab is not in a group.
+ void NewTabInGroup(BrowserWindowInterface* browser);
+ 
++// Braver: returns the model index of the group's most recently active tab.
++std::optional<int> GetLastActiveTabIndexInGroup(
++    TabStripModel* model,
++    const tab_groups::TabGroupId& group);
++
++// Braver: activates the group's most recently active tab.
++void ActivateGroup(TabStripModel* model, const tab_groups::TabGroupId& group);
++
+ bool CanUngroupAllTabs(BrowserWindowInterface* browser);
+ void UngroupAllTabs(BrowserWindowInterface* browser);
+ 
+diff --git a/browser/ui/tabs/brave_tab_prefs.cc b/browser/ui/tabs/brave_tab_prefs.cc
+index 7b953d52003..a68704d3271 100644
+--- a/browser/ui/tabs/brave_tab_prefs.cc
++++ b/browser/ui/tabs/brave_tab_prefs.cc
+@@ -19,7 +19,8 @@ namespace brave_tabs {
+ 
+ void RegisterBraveProfilePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterIntegerPref(kTabHoverMode, TabHoverMode::CARD);
+-  registry->RegisterBooleanPref(kVerticalTabsEnabled, false);
++  // Braver: vertical tabs are on by default.
++  registry->RegisterBooleanPref(kVerticalTabsEnabled, true);
+   registry->RegisterBooleanPref(kVerticalTabsCollapsed, false);
+   registry->RegisterBooleanPref(kVerticalTabsExpandedStatePerWindow, false);
+ #if BUILDFLAG(IS_WIN)
+@@ -44,6 +45,9 @@ void RegisterBraveProfilePrefs(PrefRegistrySimple* registry) {
+ 
+   registry->RegisterBooleanPref(kSharedPinnedTab, false);
+ 
++  registry->RegisterBooleanPref(kGroupStripEnabled, true);
++  registry->RegisterDictionaryPref(kGroupDefaultUrls);
++
+   if (base::FeatureList::IsEnabled(tabs::kBraveTreeTab)) {
+     registry->RegisterBooleanPref(kTreeTabsEnabled, false);
+   }
+@@ -93,6 +97,10 @@ bool AreTooltipsEnabled(PrefService* prefs) {
+   return prefs->GetInteger(kTabHoverMode) == TabHoverMode::TOOLTIP;
+ }
+ 
++bool IsGroupStripEnabled(const PrefService* prefs) {
++  return prefs && prefs->GetBoolean(kGroupStripEnabled);
++}
++
+ bool AreCardPreviewsEnabled(PrefService* prefs) {
+   return prefs->GetInteger(kTabHoverMode) == TabHoverMode::CARD_WITH_PREVIEW;
+ }
+diff --git a/browser/ui/tabs/brave_tab_prefs.h b/browser/ui/tabs/brave_tab_prefs.h
+index 018489d9f3c..f87f03ab600 100644
+--- a/browser/ui/tabs/brave_tab_prefs.h
++++ b/browser/ui/tabs/brave_tab_prefs.h
+@@ -46,6 +46,14 @@ inline constexpr char kTreeTabsEnabled[] = "brave.tabs.tree_tabs_enabled";
+ 
+ inline constexpr char kSharedPinnedTab[] = "brave.tabs.shared_pinned_tab";
+ 
++// Braver: when true, the main tab strip shows each tab group as a single row
++// and the active group's tabs are shown in a separate strip on the other axis.
++inline constexpr char kGroupStripEnabled[] = "braver.tabs.group_strip_enabled";
++
++// Braver: dictionary of group default URLs keyed by the lower-cased, trimmed
++// group title. Used by "New tab in group".
++inline constexpr char kGroupDefaultUrls[] = "braver.tabs.group_default_urls";
++
+ // A boolean local state pref that, when true, will reduce the height of the
+ // horizontal tab strip and toolbar. This pref is stored in local state instead
+ // of profile prefs in order to allow access where a Profile is not available
+@@ -100,6 +108,9 @@ void MaybeApplyVerticalTabMigrationTestingOverride(PrefService* prefs);
+ void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
+ 
+ bool AreTooltipsEnabled(PrefService* prefs);
++
++// True when the Braver group strip is on.
++bool IsGroupStripEnabled(const PrefService* prefs);
+ bool AreCardPreviewsEnabled(PrefService* prefs);
+ 
+ // True when the scrollable horizontal tab strip feature flag is enabled and the
+diff --git a/browser/ui/tabs/brave_tab_prefs_unittest.cc b/browser/ui/tabs/brave_tab_prefs_unittest.cc
+index f16df2ff81c..65ae5570511 100644
+--- a/browser/ui/tabs/brave_tab_prefs_unittest.cc
++++ b/browser/ui/tabs/brave_tab_prefs_unittest.cc
+@@ -116,3 +116,12 @@ TEST(BraveTabPrefsTest,
+   // Pref should be cleared (back to default false)
+   EXPECT_FALSE(prefs.GetBoolean(prefs::kVerticalTabsEnabled));
+ }
++
++TEST(BraveTabPrefsTest, BraverDefaultsToVerticalTabsWithGroupStrip) {
++  TestingPrefServiceSimple prefs;
++  brave_tabs::RegisterBraveProfilePrefs(prefs.registry());
++
++  EXPECT_TRUE(prefs.GetBoolean(brave_tabs::kVerticalTabsEnabled));
++  EXPECT_TRUE(brave_tabs::IsGroupStripEnabled(&prefs));
++  EXPECT_TRUE(prefs.GetDict(brave_tabs::kGroupDefaultUrls).empty());
++}
+diff --git a/browser/ui/tabs/braver_group_tab_utils.cc b/browser/ui/tabs/braver_group_tab_utils.cc
+new file mode 100644
+index 00000000000..287272598a5
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_tab_utils.cc
+@@ -0,0 +1,82 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_tab_utils.h"
++
++#include <string>
++
++#include "base/i18n/case_conversion.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "brave/browser/ui/tabs/brave_tab_prefs.h"
++#include "components/prefs/pref_service.h"
++#include "components/prefs/scoped_user_pref_update.h"
++#include "url/url_constants.h"
++
++namespace braver {
++
++std::string GroupKeyFromTitle(std::u16string_view title) {
++  std::u16string trimmed;
++  base::TrimWhitespace(std::u16string(title), base::TRIM_ALL, &trimmed);
++  return base::UTF16ToUTF8(base::i18n::ToLower(trimmed));
++}
++
++GURL NormalizeGroupDefaultUrl(std::string_view input) {
++  const std::string trimmed(
++      base::TrimWhitespaceASCII(input, base::TRIM_ALL));
++  if (trimmed.empty()) {
++    return GURL();
++  }
++
++  GURL url(trimmed);
++  // GURL parses "example.com:8080" as scheme "example.com", so only trust the
++  // parsed scheme when the input spells out "://".
++  if (!url.is_valid() || trimmed.find("://") == std::string::npos) {
++    url = GURL(std::string(url::kHttpsScheme) + "://" + trimmed);
++  }
++  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.host().empty()) {
++    return GURL();
++  }
++  return url;
++}
++
++GURL GetGroupDefaultUrl(const PrefService* prefs, std::u16string_view title) {
++  const std::string key = GroupKeyFromTitle(title);
++  if (!prefs || key.empty()) {
++    return GURL();
++  }
++  const std::string* stored =
++      prefs->GetDict(brave_tabs::kGroupDefaultUrls).FindString(key);
++  return stored ? NormalizeGroupDefaultUrl(*stored) : GURL();
++}
++
++void SetGroupDefaultUrl(PrefService* prefs,
++                        std::u16string_view title,
++                        std::string_view url) {
++  const std::string key = GroupKeyFromTitle(title);
++  if (!prefs || key.empty()) {
++    return;
++  }
++  const GURL normalized = NormalizeGroupDefaultUrl(url);
++  ScopedDictPrefUpdate update(prefs, brave_tabs::kGroupDefaultUrls);
++  if (normalized.is_valid()) {
++    update->Set(key, normalized.spec());
++  } else {
++    update->Remove(key);
++  }
++}
++
++GURL ResolveNewGroupTabUrl(const GURL& group_default_url,
++                           const GURL& first_tab_url) {
++  if (group_default_url.is_valid()) {
++    return group_default_url;
++  }
++  if (first_tab_url.is_valid()) {
++    return first_tab_url;
++  }
++  return GURL();
++}
++
++}  // namespace braver
+diff --git a/browser/ui/tabs/braver_group_tab_utils.h b/browser/ui/tabs/braver_group_tab_utils.h
+new file mode 100644
+index 00000000000..ccf0955fe7d
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_tab_utils.h
+@@ -0,0 +1,42 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_UTILS_H_
++#define BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_UTILS_H_
++
++#include <string>
++#include <string_view>
++
++#include "url/gurl.h"
++
++class PrefService;
++
++namespace braver {
++
++// Returns the settings key for a group title: trimmed and lower-cased. Empty
++// when the title is blank, which means the group cannot have a default URL.
++std::string GroupKeyFromTitle(std::u16string_view title);
++
++// Cleans up a URL typed by the user. Adds "https://" when no scheme is given
++// and accepts only http and https. Returns an empty GURL when invalid.
++GURL NormalizeGroupDefaultUrl(std::string_view input);
++
++// Returns the default URL stored for the group title, or an empty GURL.
++GURL GetGroupDefaultUrl(const PrefService* prefs, std::u16string_view title);
++
++// Stores `url` as the default URL for the group title. An empty or invalid
++// `url` removes the entry. Does nothing for a blank title.
++void SetGroupDefaultUrl(PrefService* prefs,
++                        std::u16string_view title,
++                        std::string_view url);
++
++// The URL rule for "New tab in group": the group's default URL, then the URL
++// of the group's first tab. Returns an empty GURL to mean the new tab page.
++GURL ResolveNewGroupTabUrl(const GURL& group_default_url,
++                           const GURL& first_tab_url);
++
++}  // namespace braver
++
++#endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_UTILS_H_
+diff --git a/browser/ui/tabs/braver_group_tab_utils_unittest.cc b/browser/ui/tabs/braver_group_tab_utils_unittest.cc
+new file mode 100644
+index 00000000000..6b6c8cd0e33
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_tab_utils_unittest.cc
+@@ -0,0 +1,62 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_tab_utils.h"
++
++#include "brave/browser/ui/tabs/brave_tab_prefs.h"
++#include "components/prefs/pref_registry_simple.h"
++#include "components/prefs/testing_pref_service.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace braver {
++
++TEST(BraverGroupTabUtilsTest, GroupKeyIsTrimmedAndLowerCased) {
++  EXPECT_EQ("notion", GroupKeyFromTitle(u"  Notion "));
++  EXPECT_EQ("čaj", GroupKeyFromTitle(u"ČAJ"));
++  EXPECT_EQ("", GroupKeyFromTitle(u"   "));
++}
++
++TEST(BraverGroupTabUtilsTest, NormalizeAddsHttpsWhenSchemeIsMissing) {
++  EXPECT_EQ(GURL("https://www.notion.so/"),
++            NormalizeGroupDefaultUrl(" www.notion.so "));
++  EXPECT_EQ(GURL("https://example.com:8080/a"),
++            NormalizeGroupDefaultUrl("example.com:8080/a"));
++  EXPECT_EQ(GURL("http://localhost:3000/"),
++            NormalizeGroupDefaultUrl("http://localhost:3000"));
++}
++
++TEST(BraverGroupTabUtilsTest, NormalizeRejectsUnsafeOrEmptyInput) {
++  EXPECT_FALSE(NormalizeGroupDefaultUrl("").is_valid());
++  EXPECT_FALSE(NormalizeGroupDefaultUrl("javascript://alert(1)").is_valid());
++  EXPECT_FALSE(NormalizeGroupDefaultUrl("file:///etc/passwd").is_valid());
++  EXPECT_FALSE(NormalizeGroupDefaultUrl("chrome://settings").is_valid());
++}
++
++TEST(BraverGroupTabUtilsTest, DefaultUrlIsStoredByTitleKey) {
++  TestingPrefServiceSimple prefs;
++  brave_tabs::RegisterBraveProfilePrefs(prefs.registry());
++
++  SetGroupDefaultUrl(&prefs, u"Notion", "notion.so");
++  EXPECT_EQ(GURL("https://notion.so/"), GetGroupDefaultUrl(&prefs, u"notion"));
++  EXPECT_EQ(GURL("https://notion.so/"),
++            GetGroupDefaultUrl(&prefs, u" NOTION "));
++
++  SetGroupDefaultUrl(&prefs, u"Notion", "");
++  EXPECT_FALSE(GetGroupDefaultUrl(&prefs, u"Notion").is_valid());
++
++  // Untitled groups cannot store a default URL.
++  SetGroupDefaultUrl(&prefs, u"", "notion.so");
++  EXPECT_TRUE(prefs.GetDict(brave_tabs::kGroupDefaultUrls).empty());
++}
++
++TEST(BraverGroupTabUtilsTest, ResolveNewGroupTabUrlFollowsFallbackOrder) {
++  const GURL default_url("https://notion.so/");
++  const GURL first_tab("https://notion.so/page");
++  EXPECT_EQ(default_url, ResolveNewGroupTabUrl(default_url, first_tab));
++  EXPECT_EQ(first_tab, ResolveNewGroupTabUrl(GURL(), first_tab));
++  EXPECT_FALSE(ResolveNewGroupTabUrl(GURL(), GURL()).is_valid());
++}
++
++}  // namespace braver
+diff --git a/browser/ui/views/accelerator_table_unittest.cc b/browser/ui/views/accelerator_table_unittest.cc
+index d591de5cb09..22c7c289700 100644
+--- a/browser/ui/views/accelerator_table_unittest.cc
++++ b/browser/ui/views/accelerator_table_unittest.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "base/containers/flat_set.h"
+ #include "brave/app/brave_command_ids.h"
++#include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ #include "ui/base/accelerators/accelerator.h"
+@@ -28,7 +29,12 @@ bool HasCommandID(int command_id) {
+ }  // namespace
+ 
+ TEST(AcceleratorTableTest, CheckBraveAccelerators) {
++#if BUILDFLAG(IS_MAC)
+   EXPECT_TRUE(HasCommandID(IDC_NEW_OFFTHERECORD_WINDOW_TOR));
++#else
++  // Braver gives Alt+Shift+N to "New tab in group".
++  EXPECT_TRUE(HasCommandID(IDC_WINDOW_NEW_TAB_IN_GROUP));
++#endif
+   EXPECT_TRUE(HasCommandID(IDC_TOGGLE_SIDEBAR));
+   EXPECT_TRUE(HasCommandID(IDC_NEW_SPLIT_TAB));
+ }
+diff --git a/browser/ui/views/tabs/brave_browser_tab_strip_controller.cc b/browser/ui/views/tabs/brave_browser_tab_strip_controller.cc
+index 57b75e51648..d3e27562b0c 100644
+--- a/browser/ui/views/tabs/brave_browser_tab_strip_controller.cc
++++ b/browser/ui/views/tabs/brave_browser_tab_strip_controller.cc
+@@ -45,6 +45,37 @@ BraveBrowserTabStripController::BraveBrowserTabStripController(
+ 
+ BraveBrowserTabStripController::~BraveBrowserTabStripController() = default;
+ 
++bool BraveBrowserTabStripController::IsGroupStripEnabled() const {
++  return brave_tabs::IsGroupStripEnabled(model_->profile()->GetPrefs());
++}
++
++bool BraveBrowserTabStripController::IsGroupCollapsed(
++    const tab_groups::TabGroupId& group) const {
++  if (IsGroupStripEnabled() && model_->group_model() &&
++      model_->group_model()->ContainsTabGroup(group)) {
++    return true;
++  }
++  return BrowserTabStripController::IsGroupCollapsed(group);
++}
++
++void BraveBrowserTabStripController::ToggleTabGroupCollapsedState(
++    tab_groups::TabGroupId group,
++    ToggleTabGroupCollapsedStateOrigin origin) {
++  if (!IsGroupStripEnabled()) {
++    BrowserTabStripController::ToggleTabGroupCollapsedState(group, origin);
++    return;
++  }
++
++  // Only a direct click, tap or key press on the group row switches to the
++  // group. Implicit expands (selection, menu actions) are ignored because the
++  // group's tabs live in the group strip.
++  if (origin == ToggleTabGroupCollapsedStateOrigin::kMouse ||
++      origin == ToggleTabGroupCollapsedStateOrigin::kGesture ||
++      origin == ToggleTabGroupCollapsedStateOrigin::kKeyboard) {
++    brave::ActivateGroup(model_, group);
++  }
++}
++
+ int BraveBrowserTabStripController::GetTreeHeight(
+     const tree_tab::TreeTabNodeId& id) const {
+   return static_cast<BraveTabStripModel*>(model_.get())
+@@ -245,6 +276,11 @@ void BraveBrowserTabStripController::OnTabStripModelChanged(
+   BrowserTabStripController::OnTabStripModelChanged(tab_strip_model, change,
+                                                     selection);
+ 
++  if (IsGroupStripEnabled()) {
++    // The selected look of a group row follows the active tab.
++    static_cast<BraveTabStrip*>(tabstrip_.get())->RefreshGroupHeaders();
++  }
++
+   if (!ShouldShowTreeTabs()) {
+     return;
+   }
+diff --git a/browser/ui/views/tabs/brave_browser_tab_strip_controller.h b/browser/ui/views/tabs/brave_browser_tab_strip_controller.h
+index d595f725914..da0cf288807 100644
+--- a/browser/ui/views/tabs/brave_browser_tab_strip_controller.h
++++ b/browser/ui/views/tabs/brave_browser_tab_strip_controller.h
+@@ -69,6 +69,17 @@ class BraveBrowserTabStripController : public BrowserTabStripController {
+       const TabStripModelChange& change,
+       const TabStripSelectionChange& selection) override;
+ 
++  // Braver: with the group strip on, every group is drawn collapsed to a
++  // single row and clicking the row activates the group's last-used tab.
++  // Only the view sees this; the model's collapsed state is left untouched.
++  bool IsGroupCollapsed(const tab_groups::TabGroupId& group) const override;
++  using BrowserTabStripController::ToggleTabGroupCollapsedState;
++  void ToggleTabGroupCollapsedState(
++      tab_groups::TabGroupId group,
++      ToggleTabGroupCollapsedStateOrigin origin) override;
++
++  bool IsGroupStripEnabled() const;
++
+  private:
+   bool ShouldShowTreeTabs();
+ 
+diff --git a/browser/ui/views/tabs/brave_tab_group_header.cc b/browser/ui/views/tabs/brave_tab_group_header.cc
+index 6ad2298cb7c..d43e5044c03 100644
+--- a/browser/ui/views/tabs/brave_tab_group_header.cc
++++ b/browser/ui/views/tabs/brave_tab_group_header.cc
+@@ -9,9 +9,11 @@
+ 
+ #include "base/check.h"
+ #include "brave/browser/ui/color/brave_color_id.h"
++#include "brave/browser/ui/tabs/brave_tab_prefs.h"
+ #include "brave/browser/ui/tabs/public/vertical_tab_controller.h"
+ #include "brave/components/tabs/public/tree_tab_node.h"
+ #include "brave/components/vector_icons/vector_icons.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+@@ -146,16 +148,35 @@ SkColor BraveTabGroupHeader::GetGroupColor() const {
+       tab_slot_controller_->GetGroupColorId(group_id));
+ }
+ 
+-std::optional<SkColor> BraveTabGroupHeader::GetChipBackgroundColor() const {
+-  if (ShouldShowVerticalTabs()) {
+-    return {};
++bool BraveTabGroupHeader::IsActiveGroupInGroupStripMode() const {
++  auto* browser = tab_slot_controller_->GetBrowserWindowInterface();
++  if (!browser || !group().has_value() ||
++      !brave_tabs::IsGroupStripEnabled(browser->GetProfile()->GetPrefs())) {
++    return false;
+   }
++  auto* model = browser->GetTabStripModel();
++  return model && model->active_index() != TabStripModel::kNoTab &&
++         model->GetTabGroupForTab(model->active_index()) == group();
++}
+ 
++std::optional<SkColor> BraveTabGroupHeader::GetChipBackgroundColor() const {
+   auto* color_provider = GetColorProvider();
+   if (!color_provider) {
+     return {};
+   }
+ 
++  if (IsActiveGroupInGroupStripMode()) {
++    // The group row stands in for its hidden tabs, so it takes the active
++    // tab's background when one of them is active.
++    return TabStyle::Get()->GetTabBackgroundColor(
++        TabStyle::TabSelectionState::kActive, /*hovered=*/false,
++        GetWidget()->ShouldPaintAsActive(), color_provider);
++  }
++
++  if (ShouldShowVerticalTabs()) {
++    return {};
++  }
++
+   SkColor blend_background = TabStyle::Get()->GetTabBackgroundColor(
+       TabStyle::TabSelectionState::kInactive, /*hovered=*/false,
+       GetWidget()->ShouldPaintAsActive(), color_provider);
+diff --git a/browser/ui/views/tabs/brave_tab_group_header.h b/browser/ui/views/tabs/brave_tab_group_header.h
+index e94f7cf4300..358f51edc20 100644
+--- a/browser/ui/views/tabs/brave_tab_group_header.h
++++ b/browser/ui/views/tabs/brave_tab_group_header.h
+@@ -35,6 +35,9 @@ class BraveTabGroupHeader : public TabGroupHeader {
+ 
+  private:
+   bool ShouldShowVerticalTabs() const;
++  // Braver: true when the group strip is on and the active tab is in this
++  // group, so the row is drawn as selected.
++  bool IsActiveGroupInGroupStripMode() const;
+   void LayoutTitleChipForVerticalTabs();
+   SkColor GetGroupColor() const;
+   std::optional<SkColor> GetChipBackgroundColor() const;
+diff --git a/browser/ui/views/tabs/brave_tab_strip.cc b/browser/ui/views/tabs/brave_tab_strip.cc
+index 23b9c5492ce..cd234b072d9 100644
+--- a/browser/ui/views/tabs/brave_tab_strip.cc
++++ b/browser/ui/views/tabs/brave_tab_strip.cc
+@@ -95,6 +95,11 @@ BraveTabStrip::BraveTabStrip(
+       brave_tabs::kCompactHorizontalTabs, g_browser_process->local_state(),
+       base::BindRepeating(&BraveTabStrip::OnCompactModePrefChanged,
+                           base::Unretained(this)));
++  group_strip_enabled_.Init(
++      brave_tabs::kGroupStripEnabled,
++      controller_->GetBrowserWindowInterface()->GetProfile()->GetPrefs(),
++      base::BindRepeating(&BraveTabStrip::OnGroupStripPrefChanged,
++                          base::Unretained(this)));
+ #if BUILDFLAG(ENABLE_CONTAINERS)
+   always_use_mini_accent_icon_.Init(
+       brave_tabs::kAlwaysUseMiniAccentIcon,
+@@ -177,6 +182,11 @@ void BraveTabStrip::AddTabToGroup(std::optional<tab_groups::TabGroupId> group,
+                                   int model_index) {
+   TabStrip::AddTabToGroup(group, model_index);
+ 
++  if (group_strip_enabled_.GetValue()) {
++    // The active tab may have joined or left a group.
++    RefreshGroupHeaders();
++  }
++
+   if (!base::FeatureList::IsEnabled(tabs::kBraveTreeTab)) {
+     return;
+   }
+@@ -439,6 +449,28 @@ void BraveTabStrip::InvalidateTabContainerLayout() {
+   tab_container_->InvalidateLayout();
+ }
+ 
++void BraveTabStrip::RefreshGroupHeaders() {
++  if (!tab_container_) {
++    return;
++  }
++  for (auto& [group, header] : GetGroupHeaders()) {
++    header->VisualsChanged();
++    header->SchedulePaint();
++  }
++}
++
++void BraveTabStrip::OnGroupStripPrefChanged() {
++  if (!tab_container_) {
++    return;
++  }
++  // Collapsing every group is a view-only state, so re-run layout to hide or
++  // show the grouped tabs.
++  RefreshGroupHeaders();
++  InvalidateTabContainerLayout();
++  tab_container_->CompleteAnimationAndLayout();
++  PreferredSizeChanged();
++}
++
+ bool BraveTabStrip::ShouldPaintTabAccent(const Tab* tab) const {
+ #if BUILDFLAG(ENABLE_CONTAINERS)
+   if (!base::FeatureList::IsEnabled(containers::features::kContainers)) {
+diff --git a/browser/ui/views/tabs/brave_tab_strip.h b/browser/ui/views/tabs/brave_tab_strip.h
+index 2fa9c825fca..fc1cbfa6082 100644
+--- a/browser/ui/views/tabs/brave_tab_strip.h
++++ b/browser/ui/views/tabs/brave_tab_strip.h
+@@ -41,6 +41,10 @@ class BraveTabStrip : public TabStrip {
+ 
+   void InvalidateTabContainerLayout();
+ 
++  // Braver: redraws every group row, e.g. after the active tab or the group
++  // strip setting changed.
++  void RefreshGroupHeaders();
++
+   // TabStrip:
+   void ShowHover(Tab* tab, TabStyle::ShowHoverStyle style) override;
+   void HideHover(Tab* tab, TabStyle::HideHoverStyle style) override;
+@@ -117,6 +121,7 @@ class BraveTabStrip : public TabStrip {
+   void OnTabMinWidthModePrefChanged();
+   void OnScrollableHorizontalTabStripPrefChanged();
+   void OnCompactModePrefChanged();
++  void OnGroupStripPrefChanged();
+ #if BUILDFLAG(ENABLE_CONTAINERS)
+   void OnAlwaysUseMiniAccentIconPrefChanged();
+ #endif  // BUILDFLAG(ENABLE_CONTAINERS)
+@@ -129,6 +134,7 @@ class BraveTabStrip : public TabStrip {
+   BooleanPrefMember middle_click_close_tab_enabled_;
+   BooleanPrefMember scrollable_horizontal_tab_strip_;
+   BooleanPrefMember compact_horizontal_tabs_;
++  BooleanPrefMember group_strip_enabled_;
+ #if BUILDFLAG(ENABLE_CONTAINERS)
+   BooleanPrefMember always_use_mini_accent_icon_;
+ #endif  // BUILDFLAG(ENABLE_CONTAINERS)
+diff --git a/chromium_src/chrome/browser/ui/accelerator_table.cc b/chromium_src/chrome/browser/ui/accelerator_table.cc
+index b9558fe3ac2..a9968802aa1 100644
+--- a/chromium_src/chrome/browser/ui/accelerator_table.cc
++++ b/chromium_src/chrome/browser/ui/accelerator_table.cc
+@@ -27,9 +27,11 @@ constexpr AcceleratorMapping kBraveAcceleratorMap[] = {
+     {ui::VKEY_N, ui::EF_ALT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+      IDC_NEW_OFFTHERECORD_WINDOW_TOR},
+ #else
+-    // Alt-Shift-N
++    // Braver: Alt-Shift-N opens a new tab in the current group (as in
++    // Neutron). The Tor window command is left unbound; it can be rebound in
++    // brave://settings/system/shortcuts.
+     {ui::VKEY_N, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
+-     IDC_NEW_OFFTHERECORD_WINDOW_TOR},
++     IDC_WINDOW_NEW_TAB_IN_GROUP},
+ #if BUILDFLAG(ENABLE_COMMANDER)
+     // Open Command with Ctrl+Space
+     {ui::VKEY_SPACE, ui::EF_CONTROL_DOWN, IDC_COMMANDER}

@@ -1,0 +1,2495 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "peter.vas" <peter.vas@eset.sk>
+Date: Wed, 2 Dec 2026 13:39:26 +0100
+Subject: [PATCH 09/10] Braver: group tab cycling, numbered group tabs,
+ --braver-group launcher
+
+- Alt+Shift+Right/Left walk the active group's tabs in last-used order,
+  like Alt+Tab for one group (GroupTabCycler).
+- Alt+1..8 pick tabs in the group strip and Alt+9 its last tab. With the
+  group strip on, Ctrl+1..9 count each group in the main strip as one row.
+- Ctrl+T inside a group opens the new tab in that group.
+- --braver-group=<title> focuses the group with that title, else reopens a
+  saved group of that name, else creates it at its default URL. It starts
+  the browser and restores the session first when needed, honours
+  --profile-directory, and passes the activation token so the window comes
+  to the front on Wayland. A global shortcut bound to this command replaces
+  Neutron's helper and extension.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/brave_command_ids.h                       |  17 +
+ browser/ui/BUILD.gn                           |   6 +
+ .../ui/brave_browser_command_controller.cc    | 109 +++++
+ browser/ui/brave_browser_command_controller.h |   7 +
+ browser/ui/browser_commands.cc                |  64 +++
+ browser/ui/browser_commands.h                 |  15 +
+ browser/ui/tabs/braver_group_launcher.cc      | 392 ++++++++++++++++++
+ browser/ui/tabs/braver_group_launcher.h       |  63 +++
+ .../tabs/braver_group_launcher_browsertest.cc | 263 ++++++++++++
+ browser/ui/tabs/braver_group_tab_cycler.cc    |  97 +++++
+ browser/ui/tabs/braver_group_tab_cycler.h     |  69 +++
+ .../tabs/braver_group_tab_cycler_unittest.cc  | 142 +++++++
+ browser/ui/tabs/braver_group_tab_utils.cc     |  13 +
+ browser/ui/tabs/braver_group_tab_utils.h      |  10 +
+ .../tabs/braver_group_tab_utils_unittest.cc   |  17 +
+ .../ui/views/accelerator_table_unittest.cc    |  17 +
+ browser/ui/views/tabs/BUILD.gn                |   4 +
+ .../tabs/group_strip/group_tab_button.cc      |  46 ++
+ .../views/tabs/group_strip/group_tab_button.h |   9 +
+ .../tabs/group_strip/group_tab_strip_view.cc  | 202 ++++++++-
+ .../tabs/group_strip/group_tab_strip_view.h   |  38 ++
+ .../group_tab_strip_view_browsertest.cc       | 133 ++++++
+ .../chrome/browser/ui/accelerator_table.cc    |  37 ++
+ chromium_src/chrome/browser/ui/startup/DEPS   |   1 +
+ .../ui/startup/startup_browser_creator.cc     |  20 +
+ components/constants/brave_switches.h         |   4 +
+ components/resources/commands.grdp            |  33 ++
+ 27 files changed, 1812 insertions(+), 16 deletions(-)
+ create mode 100644 browser/ui/tabs/braver_group_launcher.cc
+ create mode 100644 browser/ui/tabs/braver_group_launcher.h
+ create mode 100644 browser/ui/tabs/braver_group_launcher_browsertest.cc
+ create mode 100644 browser/ui/tabs/braver_group_tab_cycler.cc
+ create mode 100644 browser/ui/tabs/braver_group_tab_cycler.h
+ create mode 100644 browser/ui/tabs/braver_group_tab_cycler_unittest.cc
+
+diff --git a/app/brave_command_ids.h b/app/brave_command_ids.h
+index cc9b88135cd..5997f1a1a68 100644
+--- a/app/brave_command_ids.h
++++ b/app/brave_command_ids.h
+@@ -166,6 +166,23 @@
+ // acceleratable so users can assign it a custom keyboard shortcut.
+ #define IDC_BLOCK_ELEMENTS 56470
+ 
++// Braver: switch to the next/previous tab of the active group in last-used
++// order, like Alt+Tab for one group.
++#define IDC_BRAVER_NEXT_USED_TAB_IN_GROUP 56471
++#define IDC_BRAVER_PREVIOUS_USED_TAB_IN_GROUP 56472
++
++// Braver: Alt+1..8 select the Nth tab of the active group and Alt+9 its last
++// tab, as shown in the group strip.
++#define IDC_BRAVER_SELECT_GROUP_TAB_0 56473
++#define IDC_BRAVER_SELECT_GROUP_TAB_1 56474
++#define IDC_BRAVER_SELECT_GROUP_TAB_2 56475
++#define IDC_BRAVER_SELECT_GROUP_TAB_3 56476
++#define IDC_BRAVER_SELECT_GROUP_TAB_4 56477
++#define IDC_BRAVER_SELECT_GROUP_TAB_5 56478
++#define IDC_BRAVER_SELECT_GROUP_TAB_6 56479
++#define IDC_BRAVER_SELECT_GROUP_TAB_7 56480
++#define IDC_BRAVER_SELECT_LAST_GROUP_TAB 56481
++
+ #define IDC_BRAVE_COMMANDS_LAST 57000
+ 
+ #endif  // BRAVE_APP_BRAVE_COMMAND_IDS_H_
+diff --git a/browser/ui/BUILD.gn b/browser/ui/BUILD.gn
+index 5178d08fc51..c2a5533b513 100644
+--- a/browser/ui/BUILD.gn
++++ b/browser/ui/BUILD.gn
+@@ -407,6 +407,8 @@ source_set("ui") {
+       "tabs/brave_tab_color_mixer.h",
+       "tabs/brave_tab_menu_model.cc",
+       "tabs/brave_tab_menu_model.h",
++      "tabs/braver_group_launcher.cc",
++      "tabs/braver_group_launcher.h",
+       "tabs/shared_pinned_tab_dummy_view.cc",
+       "tabs/shared_pinned_tab_dummy_view.h",
+       "tabs/shared_pinned_tab_service.cc",
+@@ -1615,10 +1617,13 @@ source_set("brave_tab_prefs") {
+   sources = [
+     "tabs/brave_tab_prefs.cc",
+     "tabs/brave_tab_prefs.h",
++    "tabs/braver_group_tab_cycler.cc",
++    "tabs/braver_group_tab_cycler.h",
+     "tabs/braver_group_tab_utils.cc",
+     "tabs/braver_group_tab_utils.h",
+   ]
+   deps = [
++    "//base",
+     "//base:i18n",
+     "//brave/browser/ui/tabs:tabs_public",
+     "//chrome/common:constants",
+@@ -1640,6 +1645,7 @@ source_set("unit_tests") {
+       "brave_scheme_utils_unittest.cc",
+       "managed_ui_unittest.cc",
+       "tabs/brave_tab_prefs_unittest.cc",
++      "tabs/braver_group_tab_cycler_unittest.cc",
+       "tabs/braver_group_tab_utils_unittest.cc",
+       "views/side_panel/side_panel_web_ui_view_unittest.cc",
+     ]
+diff --git a/browser/ui/brave_browser_command_controller.cc b/browser/ui/brave_browser_command_controller.cc
+index 58857422fa9..80121f2ef11 100644
+--- a/browser/ui/brave_browser_command_controller.cc
++++ b/browser/ui/brave_browser_command_controller.cc
+@@ -6,6 +6,7 @@
+ #include "brave/browser/ui/brave_browser_command_controller.h"
+ 
+ #include <optional>
++#include <vector>
+ 
+ #include "base/check.h"
+ #include "base/check_is_test.h"
+@@ -20,6 +21,7 @@
+ #include "brave/browser/ui/browser_commands.h"
+ #include "brave/browser/ui/focus_mode/focus_mode_utils.h"
+ #include "brave/browser/ui/sidebar/sidebar_utils.h"
++#include "brave/browser/ui/tabs/brave_tab_prefs.h"
+ #include "brave/browser/ui/views/frame/brave_browser_view.h"
+ #include "brave/browser/ui/views/toolbar/brave_toolbar_view.h"
+ #include "brave/browser/ui/views/toolbar/screenshot_button.h"
+@@ -50,15 +52,20 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/tab_change_type.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/common/pref_names.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/sync/base/command_line_switches.h"
++#include "components/tabs/public/tab_group.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/actions/actions.h"
++#include "ui/gfx/range/range.h"
+ 
+ #if BUILDFLAG(ENABLE_AI_CHAT)
+ #include "brave/browser/ai_chat/ai_chat_utils.h"
+@@ -196,6 +203,19 @@ void BraveBrowserCommandController::OnTabStripModelChanged(
+   BrowserCommandController::OnTabStripModelChanged(tab_strip_model, change,
+                                                    selection);
+ 
++  // Braver: keep the last-used order for group tab cycling.
++  if (change.type() == TabStripModelChange::kRemoved) {
++    for (const auto& removed : change.GetRemove()->contents) {
++      if (removed.tab) {
++        group_tab_cycler_.OnTabClosed(removed.tab->GetHandle().raw_value());
++      }
++    }
++  }
++  if (selection.active_tab_changed() && selection.new_tab) {
++    group_tab_cycler_.OnTabActivated(
++        selection.new_tab->GetHandle().raw_value());
++  }
++
+   UpdateCommandEnabled(IDC_WINDOW_CLOSE_TABS_TO_LEFT,
+                        brave::CanCloseTabsToLeft(&*browser_));
+   UpdateCommandEnabled(IDC_CLOSE_DUPLICATE_TABS,
+@@ -253,6 +273,31 @@ bool BraveBrowserCommandController::ExecuteCommandWithDispositionAndContext(
+     WindowOpenDisposition disposition,
+     std::optional<actions::ActionInvocationContext> context,
+     base::TimeTicks time_stamp) {
++  // Braver: Ctrl+T in a group opens the new tab in that group, at the
++  // group's default URL (see brave::NewTabInGroup). Outside a group it stays
++  // Chromium's new tab.
++  if (id == IDC_NEW_TAB &&
++      browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&
++      brave::IsInGroup(&*browser_) && IsCommandEnabled(id)) {
++    brave::NewTabInGroup(&*browser_);
++    return true;
++  }
++
++  // Braver: with the group strip on, Ctrl+number counts each group in the
++  // main tab strip as one row (Alt+number picks within the group).
++  if (((id >= IDC_SELECT_TAB_0 && id <= IDC_SELECT_TAB_7) ||
++       id == IDC_SELECT_LAST_TAB) &&
++      brave_tabs::IsGroupStripEnabled(browser_->GetProfile()->GetPrefs()) &&
++      IsCommandEnabled(id)) {
++    brave::SelectMainStripRow(
++        &*browser_,
++        id == IDC_SELECT_LAST_TAB ? std::nullopt
++                                  : std::optional(id - IDC_SELECT_TAB_0),
++        TabStripUserGestureDetails(
++            TabStripUserGestureDetails::GestureType::kKeyboard, time_stamp));
++    return true;
++  }
++
+   return IsBraveCommands(id) || IsBraveOverrideCommands(id)
+              ? ExecuteBraveCommandWithDisposition(id, disposition, time_stamp)
+              : BrowserCommandController::
+@@ -593,6 +638,13 @@ void BraveBrowserCommandController::UpdateCommandsForTabs() {
+   UpdateCommandEnabled(IDC_WINDOW_UNGROUP_ALL_TABS,
+                        brave::CanUngroupAllTabs(&*browser_));
+   UpdateCommandEnabled(IDC_WINDOW_TOGGLE_GROUP_EXPANDED, is_in_group);
++  UpdateCommandEnabled(IDC_BRAVER_NEXT_USED_TAB_IN_GROUP, is_in_group);
++  UpdateCommandEnabled(IDC_BRAVER_PREVIOUS_USED_TAB_IN_GROUP, is_in_group);
++  // Outside a group these fall back to Ctrl+number.
++  for (int id = IDC_BRAVER_SELECT_GROUP_TAB_0;
++       id <= IDC_BRAVER_SELECT_LAST_GROUP_TAB; ++id) {
++    UpdateCommandEnabled(id, true);
++  }
+   UpdateCommandEnabled(IDC_WINDOW_CLOSE_UNGROUPED_TABS, has_ungrouped_tabs);
+   UpdateCommandEnabled(IDC_WINDOW_CLOSE_TABS_NOT_IN_CURRENT_GROUP, is_in_group);
+   UpdateCommandEnabled(IDC_WINDOW_CLOSE_GROUP, is_in_group);
+@@ -655,6 +707,40 @@ void BraveBrowserCommandController::UpdateCommandForBraveWallet() {
+ }
+ #endif
+ 
++void BraveBrowserCommandController::CycleGroupTabs(bool older) {
++  TabStripModel* model = browser_->GetTabStripModel();
++  const int active = model->active_index();
++  if (active == TabStripModel::kNoTab || !model->group_model()) {
++    return;
++  }
++  const auto group = model->GetTabGroupForTab(active);
++  if (!group) {
++    return;
++  }
++
++  std::vector<braver::GroupTabCycler::GroupTab> group_tabs;
++  const gfx::Range range =
++      model->group_model()->GetTabGroup(*group)->ListTabs();
++  for (size_t i = range.start(); i < range.end(); ++i) {
++    tabs::TabInterface* tab = model->GetTabAtIndex(static_cast<int>(i));
++    group_tabs.push_back(
++        {tab->GetHandle().raw_value(), tab->GetLastActiveTime()});
++  }
++
++  const auto target = group_tab_cycler_.Cycle(
++      model->GetTabAtIndex(active)->GetHandle().raw_value(), group_tabs, older);
++  if (!target) {
++    return;
++  }
++  tabs::TabInterface* tab = tabs::TabHandle(*target).Get();
++  const int index = tab ? model->GetIndexOfTab(tab) : TabStripModel::kNoTab;
++  if (index != TabStripModel::kNoTab) {
++    model->ActivateTabAt(index,
++                         TabStripUserGestureDetails(
++                             TabStripUserGestureDetails::GestureType::kOther));
++  }
++}
++
+ bool BraveBrowserCommandController::ExecuteBraveCommandWithDisposition(
+     int id,
+     WindowOpenDisposition disposition,
+@@ -913,6 +999,29 @@ bool BraveBrowserCommandController::ExecuteBraveCommandWithDisposition(
+     case IDC_WINDOW_NEW_TAB_IN_GROUP:
+       brave::NewTabInGroup(&*browser_);
+       break;
++    case IDC_BRAVER_NEXT_USED_TAB_IN_GROUP:
++      CycleGroupTabs(/*older=*/true);
++      break;
++    case IDC_BRAVER_PREVIOUS_USED_TAB_IN_GROUP:
++      CycleGroupTabs(/*older=*/false);
++      break;
++    case IDC_BRAVER_SELECT_GROUP_TAB_0:
++    case IDC_BRAVER_SELECT_GROUP_TAB_1:
++    case IDC_BRAVER_SELECT_GROUP_TAB_2:
++    case IDC_BRAVER_SELECT_GROUP_TAB_3:
++    case IDC_BRAVER_SELECT_GROUP_TAB_4:
++    case IDC_BRAVER_SELECT_GROUP_TAB_5:
++    case IDC_BRAVER_SELECT_GROUP_TAB_6:
++    case IDC_BRAVER_SELECT_GROUP_TAB_7:
++    case IDC_BRAVER_SELECT_LAST_GROUP_TAB:
++      brave::SelectGroupStripTab(
++          &*browser_,
++          id == IDC_BRAVER_SELECT_LAST_GROUP_TAB
++              ? std::nullopt
++              : std::optional(id - IDC_BRAVER_SELECT_GROUP_TAB_0),
++          TabStripUserGestureDetails(
++              TabStripUserGestureDetails::GestureType::kKeyboard, time_stamp));
++      break;
+     case IDC_WINDOW_TOGGLE_GROUP_EXPANDED:
+       brave::ToggleGroupExpanded(&*browser_);
+       break;
+diff --git a/browser/ui/brave_browser_command_controller.h b/browser/ui/brave_browser_command_controller.h
+index 19adc226c05..de938e1d560 100644
+--- a/browser/ui/brave_browser_command_controller.h
++++ b/browser/ui/brave_browser_command_controller.h
+@@ -13,6 +13,7 @@
+ 
+ #include "base/memory/raw_ref.h"
+ #include "base/scoped_observation.h"
++#include "brave/browser/ui/tabs/braver_group_tab_cycler.h"
+ #include "brave/components/brave_rewards/core/buildflags/buildflags.h"
+ #include "brave/components/brave_vpn/common/buildflags/buildflags.h"
+ #include "brave/components/brave_wallet/common/buildflags/buildflags.h"
+@@ -115,6 +116,10 @@ class BraveBrowserCommandController : public chrome::BrowserCommandController
+   void UpdateCommandForFocusMode();
+   void UpdateCommandForSplitView();
+ 
++  // Braver: activates the active group's next (`older`) or previous tab in
++  // last-used order.
++  void CycleGroupTabs(bool older);
++
+   bool ExecuteBraveCommandWithDisposition(int id,
+                                           WindowOpenDisposition disposition,
+                                           base::TimeTicks time_stamp);
+@@ -123,6 +128,8 @@ class BraveBrowserCommandController : public chrome::BrowserCommandController
+   const raw_ref<BrowserWindowInterface> browser_;
+ 
+   CommandUpdaterImpl brave_command_updater_;
++
++  braver::GroupTabCycler group_tab_cycler_;
+ };
+ 
+ }  // namespace chrome
+diff --git a/browser/ui/browser_commands.cc b/browser/ui/browser_commands.cc
+index 0bb80c5b840..17f814a7c4f 100644
+--- a/browser/ui/browser_commands.cc
++++ b/browser/ui/browser_commands.cc
+@@ -25,6 +25,7 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
++#include "base/token.h"
+ #include "brave/app/brave_command_ids.h"
+ #include "brave/browser/brave_shields/brave_shields_tab_helper.h"
+ #include "brave/browser/debounce/debounce_service_factory.h"
+@@ -86,6 +87,7 @@
+ #include "ui/base/clipboard/clipboard_buffer.h"
+ #include "ui/base/clipboard/scoped_clipboard_writer.h"
+ #include "ui/base/window_open_disposition.h"
++#include "ui/gfx/range/range.h"
+ #include "ui/shell_dialogs/select_file_dialog.h"
+ #include "ui/shell_dialogs/select_file_policy.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+@@ -738,6 +740,68 @@ void ActivateGroup(TabStripModel* model, const tab_groups::TabGroupId& group) {
+                            TabStripUserGestureDetails::GestureType::kMouse));
+ }
+ 
++void SelectMainStripRow(BrowserWindowInterface* browser,
++                        std::optional<int> row,
++                        TabStripUserGestureDetails gesture_detail) {
++  TabStripModel* model = browser->GetTabStripModel();
++  // Chromium's focused-group mode limits selection to one group; leave it to
++  // the upstream commands.
++  if (!brave_tabs::IsGroupStripEnabled(browser->GetProfile()->GetPrefs()) ||
++      model->GetFocusedGroup()) {
++    if (row) {
++      chrome::SelectNumberedTab(browser, *row, gesture_detail);
++    } else {
++      chrome::SelectLastTab(browser, gesture_detail);
++    }
++    return;
++  }
++
++  std::vector<std::optional<base::Token>> tab_groups;
++  tab_groups.reserve(model->count());
++  for (int i = 0; i < model->count(); ++i) {
++    const auto group = model->GetTabGroupForTab(i);
++    tab_groups.push_back(group ? std::optional(group->token()) : std::nullopt);
++  }
++  const std::vector<size_t> row_starts =
++      braver::GetMainStripRowStarts(tab_groups);
++  if (row_starts.empty() ||
++      (row && (*row < 0 || static_cast<size_t>(*row) >= row_starts.size()))) {
++    return;
++  }
++
++  int index = static_cast<int>(row ? row_starts[*row] : row_starts.back());
++  if (const auto group = model->GetTabGroupForTab(index)) {
++    if (const auto last_used = GetLastActiveTabIndexInGroup(model, *group)) {
++      index = *last_used;
++    }
++  }
++  model->ActivateTabAt(index, gesture_detail);
++}
++
++void SelectGroupStripTab(BrowserWindowInterface* browser,
++                         std::optional<int> index,
++                         TabStripUserGestureDetails gesture_detail) {
++  TabStripModel* model = browser->GetTabStripModel();
++  const int active = model->active_index();
++  const auto group = active == TabStripModel::kNoTab
++                         ? std::nullopt
++                         : model->GetTabGroupForTab(active);
++  if (!group || !model->group_model() ||
++      !brave_tabs::IsGroupStripEnabled(browser->GetProfile()->GetPrefs())) {
++    SelectMainStripRow(browser, index, gesture_detail);
++    return;
++  }
++
++  const gfx::Range range = model->group_model()->GetTabGroup(*group)->ListTabs();
++  if (range.is_empty() ||
++      (index && (*index < 0 || static_cast<size_t>(*index) >= range.length()))) {
++    return;
++  }
++  model->ActivateTabAt(
++      static_cast<int>(index ? range.start() + *index : range.end() - 1),
++      gesture_detail);
++}
++
+ bool CanUngroupAllTabs(BrowserWindowInterface* browser) {
+   if (!browser) {
+     return false;
+diff --git a/browser/ui/browser_commands.h b/browser/ui/browser_commands.h
+index 03c747e1a44..e2c551bc539 100644
+--- a/browser/ui/browser_commands.h
++++ b/browser/ui/browser_commands.h
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+ #include "content/public/browser/page_navigator.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/page_transition_types.h"
+@@ -129,6 +130,20 @@ std::optional<int> GetLastActiveTabIndexInGroup(
+ // Braver: activates the group's most recently active tab.
+ void ActivateGroup(TabStripModel* model, const tab_groups::TabGroupId& group);
+ 
++// Braver: Ctrl+number with the group strip on. Activates row `row` of the main
++// tab strip (nullopt for the last row), where a group is one row and
++// activating it switches to the group's last-used tab.
++void SelectMainStripRow(BrowserWindowInterface* browser,
++                        std::optional<int> row,
++                        TabStripUserGestureDetails gesture_detail);
++
++// Braver: Alt+number. Activates tab `index` of the active group as shown in the
++// group strip (nullopt for its last tab). Outside a group, or with the group
++// strip off, it behaves like Ctrl+number.
++void SelectGroupStripTab(BrowserWindowInterface* browser,
++                         std::optional<int> index,
++                         TabStripUserGestureDetails gesture_detail);
++
+ bool CanUngroupAllTabs(BrowserWindowInterface* browser);
+ void UngroupAllTabs(BrowserWindowInterface* browser);
+ 
+diff --git a/browser/ui/tabs/braver_group_launcher.cc b/browser/ui/tabs/braver_group_launcher.cc
+new file mode 100644
+index 00000000000..3aba50e02ad
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_launcher.cc
+@@ -0,0 +1,392 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_launcher.h"
++
++#include <memory>
++#include <utility>
++#include <vector>
++
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "brave/browser/ui/browser_commands.h"
++#include "brave/browser/ui/tabs/braver_group_tab_utils.h"
++#include "brave/components/constants/brave_switches.h"
++#include "build/build_config.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/sessions/session_restore.h"
++#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
++#include "chrome/browser/ui/browser_tabstrip.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "chrome/browser/ui/tabs/saved_tab_groups/tab_group_action_context_desktop.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/common/chrome_switches.h"
++#include "chrome/common/webui_url_constants.h"
++#include "components/saved_tab_groups/public/saved_tab_group.h"
++#include "components/saved_tab_groups/public/tab_group_sync_service.h"
++#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/tabs/public/tab_group.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/common/url_constants.h"
++#include "ui/base/base_window.h"
++
++#if BUILDFLAG(IS_LINUX)
++#include "base/nix/xdg_util.h"
++#endif
++
++namespace braver {
++
++namespace {
++
++// How long to wait for saved tab groups to load before creating the group.
++constexpr base::TimeDelta kSavedGroupsTimeout = base::Seconds(3);
++
++BrowserWindowInterface* FindTabbedBrowser(Profile* profile) {
++  BrowserWindowInterface* found = nullptr;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* browser) {
++        if (browser->GetProfile() == profile &&
++            browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++          found = browser;
++          return false;
++        }
++        return true;
++      });
++  return found;
++}
++
++std::optional<tab_groups::TabGroupId> FindGroup(TabStripModel* model,
++                                                std::u16string_view title) {
++  const std::string key = GroupKeyFromTitle(title);
++  if (key.empty() || !model->group_model()) {
++    return std::nullopt;
++  }
++  for (const auto& id : model->group_model()->ListTabGroups()) {
++    const TabGroup* group = model->group_model()->GetTabGroup(id);
++    if (GroupKeyFromTitle(group->visual_data()->title()) == key) {
++      return id;
++    }
++  }
++  return std::nullopt;
++}
++
++bool IsNewTabPage(content::WebContents* contents) {
++  if (!contents) {
++    return false;
++  }
++  const GURL& url = contents->GetVisibleURL();
++  return url.is_empty() || url.IsAboutBlank() ||
++         (url.SchemeIs(content::kChromeUIScheme) &&
++          url.host() == chrome::kChromeUINewTabHost);
++}
++
++// Closes the window's only ungrouped tab when it is a new tab page, which a
++// cold start leaves beside the group.
++void CloseBlankTab(TabStripModel* model) {
++  int blank_index = TabStripModel::kNoTab;
++  for (int i = 0; i < model->count(); ++i) {
++    if (model->GetTabGroupForTab(i)) {
++      continue;
++    }
++    if (blank_index != TabStripModel::kNoTab ||
++        !IsNewTabPage(model->GetWebContentsAt(i))) {
++      return;
++    }
++    blank_index = i;
++  }
++  if (blank_index != TabStripModel::kNoTab && model->count() > 1) {
++    model->CloseWebContentsAt(blank_index, TabCloseTypes::CLOSE_NONE);
++  }
++}
++
++// One --braver-group request. Owns itself and deletes itself when done.
++class GroupLaunchRequest : public tab_groups::TabGroupSyncService::Observer {
++ public:
++  GroupLaunchRequest(Profile* profile,
++                     std::u16string title,
++                     std::string activation_token,
++                     bool close_blank_tab)
++      : profile_(profile->GetWeakPtr()),
++        title_(std::move(title)),
++        activation_token_(std::move(activation_token)),
++        close_blank_tab_(close_blank_tab) {}
++
++  GroupLaunchRequest(const GroupLaunchRequest&) = delete;
++  GroupLaunchRequest& operator=(const GroupLaunchRequest&) = delete;
++  ~GroupLaunchRequest() override = default;
++
++  void Start() {
++    if (SessionRestore::IsRestoring(profile_.get())) {
++      // Look for the group only once the restored windows are in.
++      restore_subscription_ = SessionRestore::RegisterOnSessionRestoredCallback(
++          base::BindRepeating(&GroupLaunchRequest::OnSessionRestored,
++                              weak_factory_.GetWeakPtr()));
++      return;
++    }
++    FocusOpenGroupOrLoadSaved();
++  }
++
++ private:
++  void OnSessionRestored(Profile* profile, int /*num_tabs_restored*/) {
++    if (!profile_ || profile != profile_.get()) {
++      return;
++    }
++    restore_subscription_ = {};
++    FocusOpenGroupOrLoadSaved();
++  }
++
++  void FocusOpenGroupOrLoadSaved() {
++    if (!profile_) {
++      return Finish();
++    }
++    if (BrowserWindowInterface* browser =
++            FindBrowserWithGroup(profile_.get(), title_)) {
++      auto* model = browser->GetTabStripModel();
++      brave::ActivateGroup(model, *FindGroup(model, title_));
++      return FocusAndFinish(browser);
++    }
++
++    auto* service =
++        tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile_.get());
++    if (!service) {
++      return CreateGroup();
++    }
++    // Calls OnInitialized() right away when the saved groups are loaded.
++    sync_observation_.Observe(service);
++    timeout_.Start(FROM_HERE, kSavedGroupsTimeout,
++                   base::BindOnce(&GroupLaunchRequest::CreateGroup,
++                                  weak_factory_.GetWeakPtr()));
++  }
++
++  // tab_groups::TabGroupSyncService::Observer:
++  void OnInitialized() override {
++    // Called from inside Observe(); leave the stack before going on.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&GroupLaunchRequest::OpenSavedGroupOrCreate,
++                                  weak_factory_.GetWeakPtr()));
++  }
++
++  void OnWillBeDestroyed() override { sync_observation_.Reset(); }
++
++  void OpenSavedGroupOrCreate() {
++    if (!sync_observation_.IsObserving()) {
++      return;  // Already went on, after a timeout or an earlier signal.
++    }
++    timeout_.Stop();
++    if (!profile_) {
++      return Finish();
++    }
++    auto* service = sync_observation_.GetSource();
++    sync_observation_.Reset();
++
++    const std::string key = GroupKeyFromTitle(title_);
++    std::optional<base::Uuid> saved_id;
++    for (const auto* group : service->ReadAllGroups()) {
++      // An open saved group lives in a window FindBrowserWithGroup() already
++      // searched, unless that window is not a normal one.
++      if (!group->local_group_id() &&
++          GroupKeyFromTitle(group->title()) == key) {
++        saved_id = group->saved_guid();
++        break;
++      }
++    }
++    if (!saved_id) {
++      return CreateGroup();
++    }
++
++    BrowserWindowInterface* browser = GetOrCreateBrowser();
++    if (!browser) {
++      return Finish();
++    }
++    const auto local_id = service->OpenTabGroup(
++        *saved_id,
++        std::make_unique<tab_groups::TabGroupActionContextDesktop>(
++            browser, tab_groups::OpeningSource::kOpenedFromRevisitUi));
++    auto* model = browser->GetTabStripModel();
++    if (!local_id || !model->group_model() ||
++        !model->group_model()->ContainsTabGroup(*local_id)) {
++      return CreateGroup();
++    }
++    brave::ActivateGroup(model, *local_id);
++    MaybeCloseBlankTab(model);
++    FocusAndFinish(browser);
++  }
++
++  void CreateGroup() {
++    timeout_.Stop();
++    sync_observation_.Reset();
++    if (!profile_) {
++      return Finish();
++    }
++    // A saved group may have opened while this request waited.
++    if (FindBrowserWithGroup(profile_.get(), title_)) {
++      return FocusOpenGroupOrLoadSaved();
++    }
++
++    BrowserWindowInterface* browser = GetOrCreateBrowser();
++    if (!browser) {
++      return Finish();
++    }
++    auto* model = browser->GetTabStripModel();
++    // An empty URL opens the new tab page.
++    const GURL url = GetGroupDefaultUrl(profile_->GetPrefs(), title_);
++    chrome::AddTabAt(browser, url, -1, /*foreground=*/true);
++    const int index = model->active_index();
++    const tab_groups::TabGroupId group = model->AddToNewGroup({index});
++    const auto* visuals =
++        model->group_model()->GetTabGroup(group)->visual_data();
++    model->ChangeTabGroupVisuals(
++        group, tab_groups::TabGroupVisualData(title_, visuals->color()));
++    MaybeCloseBlankTab(model);
++    FocusAndFinish(browser);
++  }
++
++  BrowserWindowInterface* GetOrCreateBrowser() {
++    if (BrowserWindowInterface* browser = FindTabbedBrowser(profile_.get())) {
++      return browser;
++    }
++    if (GetBrowserWindowCreationStatusForProfile(*profile_) !=
++        BrowserWindowInterface::CreationStatus::kOk) {
++      return nullptr;
++    }
++    BrowserWindowCreateParams params(profile_.get(),
++                                     /*from_user_gesture=*/true);
++#if BUILDFLAG(IS_LINUX)
++    // A new window takes the token itself.
++    params.startup_id = std::exchange(activation_token_, std::string());
++#endif
++    return CreateBrowserWindow(std::move(params));
++  }
++
++  void MaybeCloseBlankTab(TabStripModel* model) {
++    if (close_blank_tab_) {
++      CloseBlankTab(model);
++    }
++  }
++
++  void FocusAndFinish(BrowserWindowInterface* browser) {
++#if BUILDFLAG(IS_LINUX)
++    if (!activation_token_.empty()) {
++      base::nix::SetActivationToken(activation_token_);
++    }
++#endif
++    browser->GetWindow()->Show();
++    Finish();
++  }
++
++  void Finish() {
++    // Drop pending callbacks so nothing runs between now and deletion.
++    weak_factory_.InvalidateWeakPtrs();
++    restore_subscription_ = {};
++    sync_observation_.Reset();
++    timeout_.Stop();
++    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
++  }
++
++  const base::WeakPtr<Profile> profile_;
++  const std::u16string title_;
++  std::string activation_token_;
++  const bool close_blank_tab_;
++
++  base::CallbackListSubscription restore_subscription_;
++  base::ScopedObservation<tab_groups::TabGroupSyncService,
++                          tab_groups::TabGroupSyncService::Observer>
++      sync_observation_{this};
++  base::OneShotTimer timeout_;
++
++  base::WeakPtrFactory<GroupLaunchRequest> weak_factory_{this};
++};
++
++}  // namespace
++
++std::optional<std::u16string> GetRequestedGroupTitle(
++    Profile* profile,
++    const base::CommandLine& command_line) {
++  if (!profile || !command_line.HasSwitch(switches::kBraverGroup)) {
++    return std::nullopt;
++  }
++  if (profile->IsOffTheRecord() || profile->IsGuestSession() ||
++      profile->IsTor()) {
++    return std::nullopt;
++  }
++
++  base::FilePath target;
++  if (command_line.HasSwitch(::switches::kProfileDirectory)) {
++    target = command_line.GetSwitchValuePath(::switches::kProfileDirectory);
++  } else if (g_browser_process->profile_manager()) {
++    target = g_browser_process->profile_manager()
++                 ->GetLastUsedProfileDir()
++                 .BaseName();
++  }
++  if (target.empty() || profile->GetBaseName() != target.BaseName()) {
++    return std::nullopt;
++  }
++
++  const std::u16string title = base::UTF8ToUTF16(
++      command_line.GetSwitchValueUTF8(switches::kBraverGroup));
++  if (GroupKeyFromTitle(title).empty()) {
++    return std::nullopt;
++  }
++  return title;
++}
++
++bool HasTabbedBrowser(Profile* profile) {
++  return FindTabbedBrowser(profile) != nullptr;
++}
++
++std::string TakeActivationToken(const base::CommandLine& command_line) {
++  std::string token;
++#if BUILDFLAG(IS_LINUX)
++  token =
++      command_line.GetSwitchValueASCII(base::nix::kXdgActivationTokenSwitch);
++  if (token.empty()) {
++    token = command_line.GetSwitchValueASCII("desktop-startup-id");
++  }
++  if (token.empty()) {
++    if (auto taken = base::nix::TakeXdgActivationToken()) {
++      token = *taken;
++    }
++  }
++#endif
++  return token;
++}
++
++void OpenGroup(Profile* profile,
++               std::u16string title,
++               std::string activation_token,
++               bool close_blank_tab) {
++  (new GroupLaunchRequest(profile, std::move(title),
++                          std::move(activation_token), close_blank_tab))
++      ->Start();
++}
++
++BrowserWindowInterface* FindBrowserWithGroup(Profile* profile,
++                                             std::u16string_view title) {
++  BrowserWindowInterface* found = nullptr;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* browser) {
++        if (browser->GetProfile() == profile &&
++            browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++            FindGroup(browser->GetTabStripModel(), title)) {
++          found = browser;
++          return false;
++        }
++        return true;
++      });
++  return found;
++}
++
++}  // namespace braver
+diff --git a/browser/ui/tabs/braver_group_launcher.h b/browser/ui/tabs/braver_group_launcher.h
+new file mode 100644
+index 00000000000..064e1eaf41e
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_launcher.h
+@@ -0,0 +1,63 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_LAUNCHER_H_
++#define BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_LAUNCHER_H_
++
++#include <optional>
++#include <string>
++
++class BrowserWindowInterface;
++class Profile;
++
++namespace base {
++class CommandLine;
++}  // namespace base
++
++namespace braver {
++
++// Opens or focuses a tab group from the command line:
++//
++//   brave --profile-directory="Profile 1" --braver-group=Notion
++//
++// A desktop launcher bound to a global key runs that command, so one key
++// brings a group of one profile to the front.
++
++// Returns the group title from --braver-group when `command_line` is meant
++// for `profile`, else nullopt. On a cold start Chromium hands the same
++// switches to every profile it restores, so only the profile named by
++// --profile-directory (or the last used one, without it) takes the request.
++// Incognito, guest and Tor profiles never do.
++std::optional<std::u16string> GetRequestedGroupTitle(
++    Profile* profile,
++    const base::CommandLine& command_line);
++
++// True when `profile` has a normal browser window.
++bool HasTabbedBrowser(Profile* profile);
++
++// Returns the window activation token passed by the launcher, if any, so a
++// running browser can raise its window on Wayland. Same sources, in the same
++// order, as Chromium's own second-launch code.
++std::string TakeActivationToken(const base::CommandLine& command_line);
++
++// Focuses the group titled `title` (matched like group default URLs:
++// trimmed, case-insensitive) in `profile`. When no window has it, reopens a
++// saved group with that title, else creates the group with one tab at the
++// group's default URL. Waits for a session restore in progress first.
++// `close_blank_tab` closes a lone ungrouped new tab page left by a cold
++// start. May finish asynchronously.
++void OpenGroup(Profile* profile,
++               std::u16string title,
++               std::string activation_token,
++               bool close_blank_tab);
++
++// The window with the group titled `title` in `profile`, most recently active
++// first, or nullptr.
++BrowserWindowInterface* FindBrowserWithGroup(Profile* profile,
++                                             std::u16string_view title);
++
++}  // namespace braver
++
++#endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_LAUNCHER_H_
+diff --git a/browser/ui/tabs/braver_group_launcher_browsertest.cc b/browser/ui/tabs/braver_group_launcher_browsertest.cc
+new file mode 100644
+index 00000000000..299d8f15a17
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_launcher_browsertest.cc
+@@ -0,0 +1,263 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_launcher.h"
++
++#include <optional>
++#include <string>
++
++#include "base/command_line.h"
++#include "base/test/run_until.h"
++#include "base/threading/thread_restrictions.h"
++#include "brave/app/brave_command_ids.h"
++#include "brave/browser/ui/tabs/braver_group_tab_utils.h"
++#include "brave/components/constants/brave_switches.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_test_util.h"
++#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_tabstrip.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "chrome/browser/ui/startup/startup_browser_creator.h"
++#include "chrome/browser/ui/startup/startup_types.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/common/chrome_switches.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "components/saved_tab_groups/public/tab_group_sync_service.h"
++#include "components/tab_groups/tab_group_color.h"
++#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/tabs/public/tab_group.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/test/browser_test.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "ui/base/base_window.h"
++
++namespace {
++
++int CountTabbedBrowsers() {
++  int count = 0;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* browser) {
++        if (browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++          ++count;
++        }
++        return true;
++      });
++  return count;
++}
++
++}  // namespace
++
++class BraverGroupLauncherBrowserTest : public InProcessBrowserTest {
++ public:
++  TabStripModel* model() { return browser()->GetTabStripModel(); }
++
++  // Tab 0 stays ungrouped; `tabs` new tabs form a group titled `title`.
++  tab_groups::TabGroupId AddGroup(TabStripModel* model,
++                                  BrowserWindowInterface* browser,
++                                  const std::u16string& title,
++                                  int tabs) {
++    std::vector<int> indices;
++    for (int i = 0; i < tabs; ++i) {
++      chrome::AddTabAt(browser, GURL("about:blank"), -1, true);
++      indices.push_back(model->count() - 1);
++    }
++    const auto group = model->AddToNewGroup(indices);
++    model->ChangeTabGroupVisuals(
++        group, tab_groups::TabGroupVisualData(
++                   title, tab_groups::TabGroupColorId::kBlue));
++    return group;
++  }
++
++  // Sends `--braver-group=<title>` to the running browser, as a second launch
++  // from a desktop launcher does.
++  void LaunchGroup(Profile* profile, const std::string& title) {
++    base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
++    command_line.AppendSwitchPath(switches::kProfileDirectory,
++                                  profile->GetBaseName());
++    command_line.AppendSwitchASCII(switches::kBraverGroup, title);
++    StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
++        command_line, {},
++        {profile->GetPath(), StartupProfileMode::kBrowserWindow});
++  }
++
++  std::optional<tab_groups::TabGroupId> ActiveGroup(TabStripModel* model) {
++    return model->GetTabGroupForTab(model->active_index());
++  }
++
++  std::u16string ActiveGroupTitle(TabStripModel* model) {
++    const auto group = ActiveGroup(model);
++    return group ? model->group_model()
++                       ->GetTabGroup(*group)
++                       ->visual_data()
++                       ->title()
++                 : std::u16string();
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(BraverGroupLauncherBrowserTest, FocusesOpenGroup) {
++  const auto group = AddGroup(model(), browser(), u"Notion", 2);
++  model()->ActivateTabAt(2);
++  model()->ActivateTabAt(0);
++  ASSERT_FALSE(ActiveGroup(model()));
++
++  // Matched case-insensitively; the group's last used tab gets focus.
++  LaunchGroup(browser()->GetProfile(), "notion");
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return ActiveGroup(model()).has_value(); }));
++  EXPECT_EQ(group, *ActiveGroup(model()));
++  EXPECT_EQ(2, model()->active_index());
++
++  // No new window, and no stray tab.
++  EXPECT_EQ(1, CountTabbedBrowsers());
++  EXPECT_EQ(3, model()->count());
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupLauncherBrowserTest,
++                       CreatesGroupAtDefaultUrl) {
++  braver::SetGroupDefaultUrl(browser()->GetProfile()->GetPrefs(), u"Mail",
++                             "mail.example.com");
++  LaunchGroup(browser()->GetProfile(), "Mail");
++
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return ActiveGroupTitle(model()) == u"Mail"; }));
++  EXPECT_EQ(GURL("https://mail.example.com/"),
++            model()->GetActiveWebContents()->GetVisibleURL());
++  const auto group = ActiveGroup(model());
++  EXPECT_EQ(1, model()->group_model()->GetTabGroup(*group)->tab_count());
++  EXPECT_EQ(1, CountTabbedBrowsers());
++
++  // A second launch focuses the same group instead of making another one.
++  model()->ActivateTabAt(0);
++  LaunchGroup(browser()->GetProfile(), "Mail");
++  ASSERT_TRUE(
++      base::test::RunUntil([&] { return ActiveGroup(model()).has_value(); }));
++  EXPECT_EQ(group, ActiveGroup(model()));
++  EXPECT_EQ(1u, model()->group_model()->ListTabGroups().size());
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupLauncherBrowserTest, UsesRequestedProfile) {
++  ProfileManager* profile_manager = g_browser_process->profile_manager();
++  base::FilePath path = profile_manager->GenerateNextProfileDirectoryPath();
++  Profile* other = nullptr;
++  {
++    base::ScopedAllowBlockingForTesting allow_blocking;
++    other = &profiles::testing::CreateProfileSync(profile_manager, path);
++  }
++  BrowserWindowInterface* other_browser =
++      CreateBrowserWindow(BrowserWindowCreateParams(other, true));
++  chrome::AddTabAt(other_browser, GURL("about:blank"), -1, true);
++  other_browser->GetWindow()->Show();
++  TabStripModel* other_model = other_browser->GetTabStripModel();
++  AddGroup(other_model, other_browser, u"Notion", 1);
++  other_model->ActivateTabAt(0);
++
++  // Both profiles have a "Notion" group; only the named profile's is used.
++  AddGroup(model(), browser(), u"Notion", 1);
++  model()->ActivateTabAt(0);
++
++  LaunchGroup(other, "Notion");
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return ActiveGroup(other_model).has_value(); }));
++  EXPECT_FALSE(ActiveGroup(model()));
++  EXPECT_EQ(2, CountTabbedBrowsers());
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupLauncherBrowserTest, ReopensSavedGroup) {
++  auto* service = tab_groups::TabGroupSyncServiceFactory::GetForProfile(
++      browser()->GetProfile());
++  if (!service) {
++    GTEST_SKIP() << "Saved tab groups are off in this build";
++  }
++  const auto group = AddGroup(model(), browser(), u"Docs", 2);
++  // Saving the new group posts a task.
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return service->GetGroup(group).has_value(); }));
++  const base::Uuid saved_id = service->GetGroup(group)->saved_guid();
++
++  // Closing a saved group keeps it saved.
++  model()->CloseAllTabsInGroup(group);
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    auto saved = service->GetGroup(saved_id);
++    return saved && !saved->local_group_id();
++  }));
++  ASSERT_FALSE(braver::FindBrowserWithGroup(browser()->GetProfile(), u"Docs"));
++
++  LaunchGroup(browser()->GetProfile(), "Docs");
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return ActiveGroupTitle(model()) == u"Docs"; }));
++  // The saved group came back with both tabs, linked to the saved entry.
++  const auto reopened = ActiveGroup(model());
++  EXPECT_EQ(2, model()->group_model()->GetTabGroup(*reopened)->tab_count());
++  EXPECT_EQ(reopened, service->GetGroup(saved_id)->local_group_id());
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupLauncherBrowserTest,
++                       IgnoresRequestForOtherProfile) {
++  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
++  command_line.AppendSwitchASCII(switches::kProfileDirectory, "Profile 99");
++  command_line.AppendSwitchASCII(switches::kBraverGroup, "Notion");
++  EXPECT_FALSE(
++      braver::GetRequestedGroupTitle(browser()->GetProfile(), command_line));
++
++  command_line.AppendSwitchPath(switches::kProfileDirectory,
++                                browser()->GetProfile()->GetBaseName());
++  EXPECT_EQ(u"Notion", braver::GetRequestedGroupTitle(browser()->GetProfile(),
++                                                      command_line));
++
++  // A blank title is no request.
++  command_line.AppendSwitchASCII(switches::kBraverGroup, "  ");
++  EXPECT_FALSE(
++      braver::GetRequestedGroupTitle(browser()->GetProfile(), command_line));
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupLauncherBrowserTest, NewTabOpensInGroup) {
++  braver::SetGroupDefaultUrl(browser()->GetProfile()->GetPrefs(), u"Notion",
++                             "notion.example.com");
++  const auto group = AddGroup(model(), browser(), u"Notion", 1);
++  model()->ActivateTabAt(1);
++
++  chrome::ExecuteCommand(browser(), IDC_NEW_TAB);
++  EXPECT_EQ(3, model()->count());
++  EXPECT_EQ(group, ActiveGroup(model()));
++  EXPECT_EQ(GURL("https://notion.example.com/"),
++            model()->GetActiveWebContents()->GetVisibleURL());
++
++  // Outside a group it is a normal new tab.
++  model()->ActivateTabAt(0);
++  chrome::ExecuteCommand(browser(), IDC_NEW_TAB);
++  EXPECT_EQ(4, model()->count());
++  EXPECT_FALSE(ActiveGroup(model()));
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupLauncherBrowserTest,
++                       CyclesGroupTabsInLastUsedOrder) {
++  AddGroup(model(), browser(), u"Notion", 3);  // Tabs 1, 2, 3.
++  for (int index : {2, 3, 1}) {
++    model()->ActivateTabAt(index);
++  }
++  ASSERT_TRUE(
++      chrome::IsCommandEnabled(browser(), IDC_BRAVER_NEXT_USED_TAB_IN_GROUP));
++
++  chrome::ExecuteCommand(browser(), IDC_BRAVER_NEXT_USED_TAB_IN_GROUP);
++  EXPECT_EQ(3, model()->active_index());
++  chrome::ExecuteCommand(browser(), IDC_BRAVER_NEXT_USED_TAB_IN_GROUP);
++  EXPECT_EQ(2, model()->active_index());
++  chrome::ExecuteCommand(browser(), IDC_BRAVER_NEXT_USED_TAB_IN_GROUP);
++  EXPECT_EQ(1, model()->active_index());
++  chrome::ExecuteCommand(browser(), IDC_BRAVER_PREVIOUS_USED_TAB_IN_GROUP);
++  EXPECT_EQ(2, model()->active_index());
++
++  // Outside a group the commands are off.
++  model()->ActivateTabAt(0);
++  EXPECT_FALSE(
++      chrome::IsCommandEnabled(browser(), IDC_BRAVER_NEXT_USED_TAB_IN_GROUP));
++}
+diff --git a/browser/ui/tabs/braver_group_tab_cycler.cc b/browser/ui/tabs/braver_group_tab_cycler.cc
+new file mode 100644
+index 00000000000..d993a50552a
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_tab_cycler.cc
+@@ -0,0 +1,97 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_tab_cycler.h"
++
++#include <algorithm>
++
++#include "base/containers/flat_set.h"
++
++namespace braver {
++
++GroupTabCycler::GroupTabCycler() = default;
++GroupTabCycler::~GroupTabCycler() = default;
++
++void GroupTabCycler::OnTabActivated(TabId tab) {
++  if (is_cycling() && snapshot_[position_] == tab) {
++    // The cycler asked for this activation.
++    return;
++  }
++  EndCycle();
++  MoveToFront(tab);
++}
++
++void GroupTabCycler::OnTabClosed(TabId tab) {
++  EndCycle();
++  history_.remove(tab);
++}
++
++std::optional<GroupTabCycler::TabId> GroupTabCycler::Cycle(
++    TabId active,
++    const std::vector<GroupTab>& group_tabs,
++    bool older) {
++  if (group_tabs.size() < 2) {
++    return std::nullopt;
++  }
++
++  base::flat_set<TabId> members;
++  for (const auto& tab : group_tabs) {
++    members.insert(tab.id);
++  }
++  const bool snapshot_still_valid =
++      is_cycling() && snapshot_[position_] == active &&
++      snapshot_.size() == members.size() &&
++      std::ranges::all_of(snapshot_,
++                          [&](TabId id) { return members.contains(id); });
++
++  if (!snapshot_still_valid) {
++    EndCycle();
++    // The active tab is the most recent one, whatever the history says.
++    MoveToFront(active);
++
++    // Tabs in the history come first, most recent first; the rest follow by
++    // their last active time.
++    std::vector<GroupTab> unseen;
++    snapshot_.clear();
++    for (TabId id : history_) {
++      if (members.contains(id)) {
++        snapshot_.push_back(id);
++      }
++    }
++    for (const auto& tab : group_tabs) {
++      if (!std::ranges::contains(snapshot_, tab.id)) {
++        unseen.push_back(tab);
++      }
++    }
++    std::ranges::stable_sort(unseen, [](const GroupTab& a, const GroupTab& b) {
++      return a.last_active > b.last_active;
++    });
++    for (const auto& tab : unseen) {
++      snapshot_.push_back(tab.id);
++    }
++    position_ = 0;
++  }
++
++  const size_t size = snapshot_.size();
++  position_ = older ? (position_ + 1) % size : (position_ + size - 1) % size;
++  return snapshot_[position_];
++}
++
++void GroupTabCycler::MoveToFront(TabId tab) {
++  history_.remove(tab);
++  history_.push_front(tab);
++}
++
++void GroupTabCycler::EndCycle() {
++  if (!is_cycling()) {
++    return;
++  }
++  // The tab the cycle landed on was used, so it becomes the most recent.
++  MoveToFront(snapshot_[position_]);
++  snapshot_.clear();
++  position_ = 0;
++}
++
++}  // namespace braver
+diff --git a/browser/ui/tabs/braver_group_tab_cycler.h b/browser/ui/tabs/braver_group_tab_cycler.h
+new file mode 100644
+index 00000000000..eab75a3a48d
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_tab_cycler.h
+@@ -0,0 +1,69 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_CYCLER_H_
++#define BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_CYCLER_H_
++
++#include <cstdint>
++#include <list>
++#include <optional>
++#include <vector>
++
++#include "base/time/time.h"
++
++namespace braver {
++
++// Walks a group's tabs in last-used order, like Alt+Tab for one group.
++//
++// The cycler keeps one most-recent-first history of the window's tabs. The
++// first press takes a snapshot of the group's tabs in that order; later
++// presses walk the snapshot, wrapping at both ends, until something else
++// activates a tab. Tabs are identified by their raw tab handle.
++class GroupTabCycler {
++ public:
++  using TabId = int32_t;
++
++  struct GroupTab {
++    TabId id;
++    // Fallback order for tabs the cycler has never seen active.
++    base::Time last_active;
++  };
++
++  GroupTabCycler();
++  GroupTabCycler(const GroupTabCycler&) = delete;
++  GroupTabCycler& operator=(const GroupTabCycler&) = delete;
++  ~GroupTabCycler();
++
++  // Call whenever `tab` becomes the active tab. Activations the cycler asked
++  // for keep the current cycle; any other activation ends it.
++  void OnTabActivated(TabId tab);
++
++  // Call when `tab` leaves the window.
++  void OnTabClosed(TabId tab);
++
++  // Returns the tab to activate, or nullopt when the group has fewer than two
++  // tabs. `older` walks toward less recently used tabs. `active` must be one
++  // of `group_tabs`.
++  std::optional<TabId> Cycle(TabId active,
++                             const std::vector<GroupTab>& group_tabs,
++                             bool older);
++
++  bool is_cycling() const { return !snapshot_.empty(); }
++
++ private:
++  void MoveToFront(TabId tab);
++  void EndCycle();
++
++  // Most recent first.
++  std::list<TabId> history_;
++
++  // The order taken on the first press of a cycle, and where the cycle is.
++  std::vector<TabId> snapshot_;
++  size_t position_ = 0;
++};
++
++}  // namespace braver
++
++#endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_CYCLER_H_
+diff --git a/browser/ui/tabs/braver_group_tab_cycler_unittest.cc b/browser/ui/tabs/braver_group_tab_cycler_unittest.cc
+new file mode 100644
+index 00000000000..41bafbde663
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_tab_cycler_unittest.cc
+@@ -0,0 +1,142 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_tab_cycler.h"
++
++#include <vector>
++
++#include "base/time/time.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace braver {
++
++namespace {
++
++using GroupTab = GroupTabCycler::GroupTab;
++
++// Tabs 1..n with increasing last active times, so a higher id was used more
++// recently when the cycler has no history for it.
++std::vector<GroupTab> Tabs(std::vector<int> ids) {
++  std::vector<GroupTab> tabs;
++  for (int id : ids) {
++    tabs.push_back({id, base::Time::UnixEpoch() + base::Seconds(id)});
++  }
++  return tabs;
++}
++
++}  // namespace
++
++TEST(BraverGroupTabCyclerTest, NeedsTwoTabs) {
++  GroupTabCycler cycler;
++  EXPECT_FALSE(cycler.Cycle(1, Tabs({1}), /*older=*/true));
++}
++
++TEST(BraverGroupTabCyclerTest, WalksLastUsedOrder) {
++  GroupTabCycler cycler;
++  const auto tabs = Tabs({1, 2, 3, 4});
++  // Used order, most recent last: 2, 4, 1, 3.
++  for (int id : {2, 4, 1, 3}) {
++    cycler.OnTabActivated(id);
++  }
++
++  // Each activation the cycler asks for keeps the snapshot.
++  std::vector<int> visited;
++  int active = 3;
++  for (int i = 0; i < 4; ++i) {
++    const auto next = cycler.Cycle(active, tabs, /*older=*/true);
++    ASSERT_TRUE(next);
++    active = *next;
++    cycler.OnTabActivated(active);
++    visited.push_back(active);
++  }
++  // Older and older, then wraps back to where it started.
++  EXPECT_EQ((std::vector<int>{1, 4, 2, 3}), visited);
++}
++
++TEST(BraverGroupTabCyclerTest, PreviousWalksBackAndWraps) {
++  GroupTabCycler cycler;
++  const auto tabs = Tabs({1, 2, 3});
++  for (int id : {1, 2, 3}) {
++    cycler.OnTabActivated(id);
++  }
++  // From the newest, "previous" wraps to the oldest.
++  auto next = cycler.Cycle(3, tabs, /*older=*/false);
++  ASSERT_TRUE(next);
++  EXPECT_EQ(1, *next);
++  cycler.OnTabActivated(*next);
++
++  next = cycler.Cycle(1, tabs, /*older=*/true);
++  ASSERT_TRUE(next);
++  EXPECT_EQ(3, *next);
++}
++
++TEST(BraverGroupTabCyclerTest, OtherActivationEndsCycle) {
++  GroupTabCycler cycler;
++  const auto tabs = Tabs({1, 2, 3});
++  for (int id : {1, 2, 3}) {
++    cycler.OnTabActivated(id);
++  }
++  auto next = cycler.Cycle(3, tabs, /*older=*/true);
++  ASSERT_EQ(2, *next);
++  cycler.OnTabActivated(2);
++  EXPECT_TRUE(cycler.is_cycling());
++
++  // The user clicks tab 1; the cycle ends and the landed tab (2) counts as
++  // used before it.
++  cycler.OnTabActivated(1);
++  EXPECT_FALSE(cycler.is_cycling());
++
++  next = cycler.Cycle(1, tabs, /*older=*/true);
++  EXPECT_EQ(2, *next);
++  cycler.OnTabActivated(2);
++  next = cycler.Cycle(2, tabs, /*older=*/true);
++  EXPECT_EQ(3, *next);
++}
++
++TEST(BraverGroupTabCyclerTest, ClosedTabsAreSkipped) {
++  GroupTabCycler cycler;
++  for (int id : {1, 2, 3}) {
++    cycler.OnTabActivated(id);
++  }
++  ASSERT_EQ(2, *cycler.Cycle(3, Tabs({1, 2, 3}), /*older=*/true));
++  cycler.OnTabActivated(2);
++
++  cycler.OnTabClosed(1);
++  EXPECT_FALSE(cycler.is_cycling());
++
++  const auto next = cycler.Cycle(2, Tabs({2, 3}), /*older=*/true);
++  EXPECT_EQ(3, *next);
++}
++
++TEST(BraverGroupTabCyclerTest, UnseenTabsFollowLastActiveTime) {
++  GroupTabCycler cycler;
++  // Only tab 1 was seen; 2..4 order by last active time, newest first.
++  cycler.OnTabActivated(1);
++  const auto tabs = Tabs({1, 2, 3, 4});
++  std::vector<int> visited;
++  int active = 1;
++  for (int i = 0; i < 3; ++i) {
++    active = *cycler.Cycle(active, tabs, /*older=*/true);
++    cycler.OnTabActivated(active);
++    visited.push_back(active);
++  }
++  EXPECT_EQ((std::vector<int>{4, 3, 2}), visited);
++}
++
++TEST(BraverGroupTabCyclerTest, GroupChangeRetakesSnapshot) {
++  GroupTabCycler cycler;
++  for (int id : {1, 2, 3}) {
++    cycler.OnTabActivated(id);
++  }
++  ASSERT_EQ(2, *cycler.Cycle(3, Tabs({1, 2, 3}), /*older=*/true));
++  cycler.OnTabActivated(2);
++
++  // Tab 5 joins the group mid-cycle: the snapshot is rebuilt from tab 2,
++  // which is now the most recent.
++  const auto next = cycler.Cycle(2, Tabs({1, 2, 3, 5}), /*older=*/true);
++  EXPECT_EQ(3, *next);
++}
++
++}  // namespace braver
+diff --git a/browser/ui/tabs/braver_group_tab_utils.cc b/browser/ui/tabs/braver_group_tab_utils.cc
+index 4a2b9c632d4..cc765a9d08a 100644
+--- a/browser/ui/tabs/braver_group_tab_utils.cc
++++ b/browser/ui/tabs/braver_group_tab_utils.cc
+@@ -78,4 +78,17 @@ GURL ResolveNewGroupTabUrl(const GURL& group_default_url,
+   return GURL();
+ }
+ 
++std::vector<size_t> GetMainStripRowStarts(
++    base::span<const std::optional<base::Token>> tab_groups) {
++  std::vector<size_t> starts;
++  for (size_t i = 0; i < tab_groups.size(); ++i) {
++    // A grouped tab continues the row of the tab before it in the same group.
++    if (i > 0 && tab_groups[i] && tab_groups[i] == tab_groups[i - 1]) {
++      continue;
++    }
++    starts.push_back(i);
++  }
++  return starts;
++}
++
+ }  // namespace braver
+diff --git a/browser/ui/tabs/braver_group_tab_utils.h b/browser/ui/tabs/braver_group_tab_utils.h
+index ccf0955fe7d..084bfefdfba 100644
+--- a/browser/ui/tabs/braver_group_tab_utils.h
++++ b/browser/ui/tabs/braver_group_tab_utils.h
+@@ -6,9 +6,13 @@
+ #ifndef BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_UTILS_H_
+ #define BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_UTILS_H_
+ 
++#include <optional>
+ #include <string>
+ #include <string_view>
++#include <vector>
+ 
++#include "base/containers/span.h"
++#include "base/token.h"
+ #include "url/gurl.h"
+ 
+ class PrefService;
+@@ -37,6 +41,12 @@ void SetGroupDefaultUrl(PrefService* prefs,
+ GURL ResolveNewGroupTabUrl(const GURL& group_default_url,
+                            const GURL& first_tab_url);
+ 
++// With the group strip on, the main tab strip shows each group as one row.
++// `tab_groups` holds each tab's group in strip order (nullopt when
++// ungrouped). Returns the index of the first tab of every row.
++std::vector<size_t> GetMainStripRowStarts(
++    base::span<const std::optional<base::Token>> tab_groups);
++
+ }  // namespace braver
+ 
+ #endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_TAB_UTILS_H_
+diff --git a/browser/ui/tabs/braver_group_tab_utils_unittest.cc b/browser/ui/tabs/braver_group_tab_utils_unittest.cc
+index 6b6c8cd0e33..6ef5f6f4f52 100644
+--- a/browser/ui/tabs/braver_group_tab_utils_unittest.cc
++++ b/browser/ui/tabs/braver_group_tab_utils_unittest.cc
+@@ -59,4 +59,21 @@ TEST(BraverGroupTabUtilsTest, ResolveNewGroupTabUrlFollowsFallbackOrder) {
+   EXPECT_FALSE(ResolveNewGroupTabUrl(GURL(), GURL()).is_valid());
+ }
+ 
++TEST(BraverGroupTabUtilsTest, MainStripRowsCountEachGroupOnce) {
++  const base::Token a(1, 1);
++  const base::Token b(2, 2);
++  // Tabs: pinned/ungrouped, group A x4, ungrouped, group B x2, group A x1.
++  const std::vector<std::optional<base::Token>> groups = {
++      std::nullopt, a, a, a, a, std::nullopt, b, b, a};
++  EXPECT_EQ((std::vector<size_t>{0, 1, 5, 6, 8}),
++            GetMainStripRowStarts(groups));
++}
++
++TEST(BraverGroupTabUtilsTest, MainStripRowsForUngroupedAndEmptyStrips) {
++  EXPECT_TRUE(GetMainStripRowStarts({}).empty());
++  const std::vector<std::optional<base::Token>> groups = {
++      std::nullopt, std::nullopt, std::nullopt};
++  EXPECT_EQ((std::vector<size_t>{0, 1, 2}), GetMainStripRowStarts(groups));
++}
++
+ }  // namespace braver
+diff --git a/browser/ui/views/accelerator_table_unittest.cc b/browser/ui/views/accelerator_table_unittest.cc
+index 2d7e46bb178..e68fbb7cdee 100644
+--- a/browser/ui/views/accelerator_table_unittest.cc
++++ b/browser/ui/views/accelerator_table_unittest.cc
+@@ -35,6 +35,23 @@ TEST(AcceleratorTableTest, CheckBraveAccelerators) {
+ #else
+   // Braver gives Alt+Shift+N to "New tab in group".
+   EXPECT_TRUE(HasCommandID(IDC_WINDOW_NEW_TAB_IN_GROUP));
++#endif
++  // Braver: last-used tab cycling within a group.
++  EXPECT_TRUE(HasCommandID(IDC_BRAVER_NEXT_USED_TAB_IN_GROUP));
++  EXPECT_TRUE(HasCommandID(IDC_BRAVER_PREVIOUS_USED_TAB_IN_GROUP));
++#if !BUILDFLAG(IS_MAC)
++  // Braver: Alt+number selects within the group, Ctrl+number in the main strip.
++  for (const auto& entry : GetAcceleratorList()) {
++    if (entry.keycode == ui::VKEY_4 && entry.modifiers == ui::EF_ALT_DOWN) {
++      EXPECT_EQ(IDC_BRAVER_SELECT_GROUP_TAB_3, entry.command_id);
++    }
++    if (entry.keycode == ui::VKEY_9 && entry.modifiers == ui::EF_ALT_DOWN) {
++      EXPECT_EQ(IDC_BRAVER_SELECT_LAST_GROUP_TAB, entry.command_id);
++    }
++    if (entry.keycode == ui::VKEY_4 && entry.modifiers == ui::EF_CONTROL_DOWN) {
++      EXPECT_EQ(IDC_SELECT_TAB_3, entry.command_id);
++    }
++  }
+ #endif
+   EXPECT_TRUE(HasCommandID(IDC_TOGGLE_SIDEBAR));
+   EXPECT_TRUE(HasCommandID(IDC_NEW_SPLIT_TAB));
+diff --git a/browser/ui/views/tabs/BUILD.gn b/browser/ui/views/tabs/BUILD.gn
+index b8b01c60920..20f1333760a 100644
+--- a/browser/ui/views/tabs/BUILD.gn
++++ b/browser/ui/views/tabs/BUILD.gn
+@@ -10,6 +10,7 @@ source_set("browser_tests") {
+   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+ 
+   sources = [
++    "//brave/browser/ui/tabs/braver_group_launcher_browsertest.cc",
+     "//brave/browser/ui/views/tabs/brave_tab_container_browsertest.cc",
+     "//brave/browser/ui/views/tabs/brave_tab_hover_browsertest.cc",
+     "//brave/browser/ui/views/tabs/brave_tab_strip_browsertest.cc",
+@@ -24,6 +25,7 @@ source_set("browser_tests") {
+     "//brave/browser/ui:brave_tab_prefs",
+     "//brave/browser/ui/tabs:tabs_public",
+     "//brave/browser/ui/views/frame/vertical_tabs",
++    "//brave/components/constants",
+     "//chrome:resources",
+     "//chrome:strings",
+     "//chrome/browser",
+@@ -37,8 +39,10 @@ source_set("browser_tests") {
+     "//chrome/test",
+     "//chrome/test:test_support",
+     "//components/prefs",
++    "//components/saved_tab_groups/public",
+     "//ui/base:test_support",
+     "//ui/events:test_support",
++    "//ui/gfx:test_support",
+   ]
+ 
+   if (use_ozone) {
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_button.cc b/browser/ui/views/tabs/group_strip/group_tab_button.cc
+index 0dde5e3ac88..2beef9e5fcb 100644
+--- a/browser/ui/views/tabs/group_strip/group_tab_button.cc
++++ b/browser/ui/views/tabs/group_strip/group_tab_button.cc
+@@ -220,9 +220,34 @@ bool GroupTabButton::OnMousePressed(const ui::MouseEvent& event) {
+     middle_button_pressed_ = strip_->IsMiddleClickCloseEnabled();
+     return middle_button_pressed_;
+   }
++  dragging_ = false;
++  press_point_.reset();
++  if (event.IsOnlyLeftMouseButton()) {
++    press_point_ = ToViewport(event.location());
++  }
++  // Activates the tab on press, so a dragged tab is always the active one.
+   return views::Button::OnMousePressed(event);
+ }
+ 
++bool GroupTabButton::OnMouseDragged(const ui::MouseEvent& event) {
++  if (!press_point_) {
++    return views::Button::OnMouseDragged(event);
++  }
++  const gfx::Point point = ToViewport(event.location());
++  if (!dragging_) {
++    if (!views::View::ExceededDragThreshold(point - *press_point_) ||
++        !strip_->CanDragTab(tab_)) {
++      return views::Button::OnMouseDragged(event);
++    }
++    dragging_ = true;
++    strip_->StartDrag(this, *press_point_);
++  }
++  // Skip views::Button's handling: the button moves with the pointer, and the
++  // base class would flip its hover state as the bounds change.
++  strip_->ContinueDrag(this, point);
++  return true;
++}
++
+ void GroupTabButton::OnMouseReleased(const ui::MouseEvent& event) {
+   if (middle_button_pressed_ && event.IsOnlyMiddleMouseButton()) {
+     middle_button_pressed_ = false;
+@@ -231,9 +256,24 @@ void GroupTabButton::OnMouseReleased(const ui::MouseEvent& event) {
+     }
+     return;
+   }
++  press_point_.reset();
++  if (dragging_) {
++    dragging_ = false;
++    strip_->EndDrag(this, /*cancel=*/false);
++  }
+   views::Button::OnMouseReleased(event);
+ }
+ 
++void GroupTabButton::OnMouseCaptureLost() {
++  press_point_.reset();
++  middle_button_pressed_ = false;
++  if (dragging_) {
++    dragging_ = false;
++    strip_->EndDrag(this, /*cancel=*/true);
++  }
++  views::Button::OnMouseCaptureLost();
++}
++
+ void GroupTabButton::StateChanged(ButtonState old_state) {
+   views::Button::StateChanged(old_state);
+   // Hover shows the close button and the hover background.
+@@ -324,6 +364,12 @@ bool GroupTabButton::IsFrameActive() const {
+   return !widget || widget->ShouldPaintAsActive();
+ }
+ 
++gfx::Point GroupTabButton::ToViewport(const gfx::Point& point) const {
++  gfx::Point result = point;
++  views::View::ConvertPointToTarget(this, parent(), &result);
++  return result;
++}
++
+ bool GroupTabButton::IsHoveredOrPressed() const {
+   return GetState() == STATE_HOVERED || GetState() == STATE_PRESSED;
+ }
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_button.h b/browser/ui/views/tabs/group_strip/group_tab_button.h
+index 9cd328db6a0..3b05589eebc 100644
+--- a/browser/ui/views/tabs/group_strip/group_tab_button.h
++++ b/browser/ui/views/tabs/group_strip/group_tab_button.h
+@@ -7,6 +7,7 @@
+ #define BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_BUTTON_H_
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
+@@ -57,7 +58,9 @@ class GroupTabButton : public views::Button,
+   void Layout(PassKey) override;
+   void OnPaintBackground(gfx::Canvas* canvas) override;
+   bool OnMousePressed(const ui::MouseEvent& event) override;
++  bool OnMouseDragged(const ui::MouseEvent& event) override;
+   void OnMouseReleased(const ui::MouseEvent& event) override;
++  void OnMouseCaptureLost() override;
+   void StateChanged(ButtonState old_state) override;
+   void OnThemeChanged() override;
+   void AddedToWidget() override;
+@@ -75,6 +78,9 @@ class GroupTabButton : public views::Button,
+   void UpdateColors();
+   bool IsFrameActive() const;
+   bool IsHoveredOrPressed() const;
++  // Converts a point in this button to the strip's viewport, which stays put
++  // while this button moves under the pointer.
++  gfx::Point ToViewport(const gfx::Point& point) const;
+ 
+   raw_ptr<GroupTabStripView> strip_;
+   raw_ptr<tabs::TabInterface> tab_;
+@@ -86,6 +92,9 @@ class GroupTabButton : public views::Button,
+   bool active_ = false;
+   bool horizontal_ = true;
+   bool middle_button_pressed_ = false;
++  // Where a left press started, in viewport coordinates. Set until release.
++  std::optional<gfx::Point> press_point_;
++  bool dragging_ = false;
+   SkColor group_color_ = SK_ColorTRANSPARENT;
+ 
+   raw_ptr<views::ImageView> favicon_ = nullptr;
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc b/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
+index 97b72de1672..020c62096e9 100644
+--- a/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
++++ b/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
+@@ -38,7 +38,9 @@
+ #include "ui/color/color_provider.h"
+ #include "ui/events/event.h"
+ #include "ui/gfx/canvas.h"
++#include "ui/gfx/animation/animation.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/bounds_animator.h"
+ #include "ui/views/controls/button/image_button.h"
+ #include "ui/views/controls/button/image_button_factory.h"
+ #include "ui/views/controls/highlight_path_generator.h"
+@@ -56,6 +58,9 @@ constexpr int kMinTabWidth = 44;
+ constexpr int kMaxTabWidth = 200;
+ constexpr int kRowHeight = 32;
+ constexpr int kDefaultVerticalWidth = 220;
++// Neighbors slide out of a dragged tab's way, and a dropped tab settles into
++// its slot. Short, since it follows the pointer.
++constexpr base::TimeDelta kReorderDuration = base::Milliseconds(150);
+ 
+ }  // namespace
+ 
+@@ -65,6 +70,8 @@ GroupTabStripView::GroupTabStripView(BrowserView* browser_view)
+   GetViewAccessibility().SetRole(ax::mojom::Role::kTabList);
+ 
+   viewport_ = AddChildView(std::make_unique<views::View>());
++  bounds_animator_ = std::make_unique<views::BoundsAnimator>(viewport_);
++  bounds_animator_->SetAnimationDuration(kReorderDuration);
+ 
+   new_tab_button_ = AddChildView(views::CreateVectorImageButtonWithNativeTheme(
+       base::BindRepeating(
+@@ -100,6 +107,8 @@ GroupTabStripView::GroupTabStripView(BrowserView* browser_view)
+ 
+ GroupTabStripView::~GroupTabStripView() {
+   model_->RemoveObserver(this);
++  // The animator points at buttons; stop it while they still exist.
++  bounds_animator_->Cancel();
+ }
+ 
+ bool GroupTabStripView::IsHorizontal() const {
+@@ -157,6 +166,136 @@ bool GroupTabStripView::IsMiddleClickCloseEnabled() const {
+   return middle_click_close_enabled_.GetValue();
+ }
+ 
++bool GroupTabStripView::CanDragTab(tabs::TabInterface* tab) const {
++  if (!group_ || buttons_.size() < 2) {
++    return false;
++  }
++  // Moving a tab past a split would pull the split apart; leave those groups
++  // alone.
++  return std::ranges::none_of(buttons_, [](const auto& button) {
++    return button->tab()->IsSplit();
++  });
++}
++
++void GroupTabStripView::StartDrag(GroupTabButton* button,
++                                  const gfx::Point& press_point) {
++  const auto it = std::ranges::find(buttons_, button);
++  if (it == buttons_.end()) {
++    return;
++  }
++  StopAnimating(button);
++  const int slot = static_cast<int>(std::distance(buttons_.begin(), it));
++  const bool horizontal = IsHorizontal();
++  const int position = horizontal ? button->x() : button->y();
++  drag_ = DragState{
++      .button = button,
++      .from_slot = slot,
++      .target_slot = slot,
++      .grab_offset =
++          (horizontal ? press_point.x() : press_point.y()) - position,
++      .position = position,
++  };
++  // Paint the dragged tab above the tabs it passes over.
++  viewport_->ReorderChildView(button, viewport_->children().size());
++}
++
++void GroupTabStripView::ContinueDrag(GroupTabButton* button,
++                                     const gfx::Point& point) {
++  if (!drag_ || drag_->button != button) {
++    return;
++  }
++  drag_->position =
++      (IsHorizontal() ? point.x() : point.y()) - drag_->grab_offset;
++  drag_->target_slot = GetSlotAt(drag_->position);
++  InvalidateLayout();
++}
++
++void GroupTabStripView::EndDrag(GroupTabButton* button, bool cancel) {
++  if (!drag_ || drag_->button != button) {
++    return;
++  }
++  const int from_slot = drag_->from_slot;
++  const int to_slot = cancel ? from_slot : drag_->target_slot;
++  drag_.reset();
++
++  if (to_slot != from_slot) {
++    const int from_index = model_->GetIndexOfTab(button->tab());
++    const int to_index = model_->GetIndexOfTab(buttons_[to_slot]->tab());
++    // Match the new model order now, so the posted Update() keeps the buttons
++    // and the dropped one can slide into place.
++    raw_ptr<GroupTabButton> moved = buttons_[from_slot];
++    buttons_.erase(buttons_.begin() + from_slot);
++    buttons_.insert(buttons_.begin() + to_slot, moved);
++    if (from_index != TabStripModel::kNoTab &&
++        to_index != TabStripModel::kNoTab) {
++      // The group is contiguous and both indices are inside it, so the tab
++      // stays in the group.
++      model_->MoveWebContentsAt(from_index, to_index,
++                                /*select_after_move=*/false, group_);
++    }
++  }
++
++  // Keep focus and paint order equal to visual order.
++  for (size_t i = 0; i < buttons_.size(); ++i) {
++    viewport_->ReorderChildView(buttons_[i], i);
++  }
++  if (gfx::Animation::ShouldRenderRichAnimation()) {
++    bounds_animator_->AnimateViewTo(button, GetSlotBounds(to_slot));
++  }
++  InvalidateLayout();
++}
++
++void GroupTabStripView::CancelDrag() {
++  if (!drag_) {
++    return;
++  }
++  drag_.reset();
++  for (size_t i = 0; i < buttons_.size(); ++i) {
++    viewport_->ReorderChildView(buttons_[i], i);
++  }
++  InvalidateLayout();
++}
++
++gfx::Rect GroupTabStripView::GetSlotBounds(int slot) const {
++  const int start = slot * (tab_extent_ + kGap) - scroll_offset_;
++  if (IsHorizontal()) {
++    return gfx::Rect(start, (viewport_->height() - GroupTabButton::kHeight) / 2,
++                     tab_extent_, GroupTabButton::kHeight);
++  }
++  return gfx::Rect(0, start, viewport_->width(), tab_extent_);
++}
++
++int GroupTabStripView::GetSlotAt(int position) const {
++  const int stride = tab_extent_ + kGap;
++  if (stride <= 0 || buttons_.empty()) {
++    return 0;
++  }
++  const int center = position + scroll_offset_ + tab_extent_ / 2;
++  return std::clamp(center / stride, 0, static_cast<int>(buttons_.size()) - 1);
++}
++
++void GroupTabStripView::PlaceButton(GroupTabButton* button,
++                                    const gfx::Rect& bounds) {
++  if (bounds_animator_->IsAnimating(button)) {
++    if (bounds_animator_->GetTargetBounds(button) != bounds) {
++      bounds_animator_->AnimateViewTo(button, bounds);
++    }
++    return;
++  }
++  if (drag_ && button->bounds() != bounds && !button->bounds().IsEmpty() &&
++      gfx::Animation::ShouldRenderRichAnimation()) {
++    bounds_animator_->AnimateViewTo(button, bounds);
++    return;
++  }
++  button->SetBoundsRect(bounds);
++}
++
++void GroupTabStripView::StopAnimating(GroupTabButton* button) {
++  if (bounds_animator_->IsAnimating(button)) {
++    bounds_animator_->StopAnimatingView(button);
++  }
++}
++
+ gfx::Size GroupTabStripView::CalculatePreferredSize(
+     const views::SizeBounds& available_size) const {
+   if (!ShouldShow()) {
+@@ -199,20 +338,14 @@ void GroupTabStripView::Layout(PassKey) {
+     content.Inset(gfx::Insets::VH(kVerticalPadding, kHorizontalPadding));
+     const int available =
+         std::max(0, content.width() - kNewTabButtonGap - button_size);
+-    const int tab_extent = GetTabExtent(available);
+-    const int content_extent = GetContentExtent(tab_extent);
++    tab_extent_ = GetTabExtent(available);
++    const int content_extent = GetContentExtent(tab_extent_);
+     const int viewport_width = std::min(available, content_extent);
+     viewport_->SetBounds(content.x(), content.y(), viewport_width,
+                          content.height());
+     scroll_offset_ =
+         std::clamp(scroll_offset_, 0, std::max(0, content_extent - available));
+-    int x = -scroll_offset_;
+-    for (auto& button : buttons_) {
+-      button->SetHorizontal(true);
+-      button->SetBounds(x, (content.height() - button_size) / 2, tab_extent,
+-                        button_size);
+-      x += tab_extent + kGap;
+-    }
++    LayoutButtons();
+     new_tab_button_->SetBounds(
+         viewport_->bounds().right() + kNewTabButtonGap,
+         content.y() + (content.height() - button_size) / 2, button_size,
+@@ -223,18 +356,14 @@ void GroupTabStripView::Layout(PassKey) {
+   content.Inset(gfx::Insets(kSidePadding));
+   const int available =
+       std::max(0, content.height() - kNewTabButtonGap - kRowHeight);
+-  const int content_extent = GetContentExtent(kRowHeight);
++  tab_extent_ = kRowHeight;
++  const int content_extent = GetContentExtent(tab_extent_);
+   const int viewport_height = std::min(available, content_extent);
+   viewport_->SetBounds(content.x(), content.y(), content.width(),
+                        viewport_height);
+   scroll_offset_ =
+       std::clamp(scroll_offset_, 0, std::max(0, content_extent - available));
+-  int y = -scroll_offset_;
+-  for (auto& button : buttons_) {
+-    button->SetHorizontal(false);
+-    button->SetBounds(0, y, content.width(), kRowHeight);
+-    y += kRowHeight + kGap;
+-  }
++  LayoutButtons();
+   // The "+" button sits right after the last tab, like a new row.
+   new_tab_button_->SetBounds(content.x() + kHorizontalPadding / 2,
+                              viewport_->bounds().bottom() + kNewTabButtonGap +
+@@ -242,6 +371,39 @@ void GroupTabStripView::Layout(PassKey) {
+                              button_size, button_size);
+ }
+ 
++void GroupTabStripView::LayoutButtons() {
++  const bool horizontal = IsHorizontal();
++  // Visual order: during a drag the other tabs close the dragged tab's old
++  // slot and open its target slot.
++  std::vector<GroupTabButton*> order;
++  for (auto& button : buttons_) {
++    if (!drag_ || button != drag_->button) {
++      order.push_back(button);
++    }
++  }
++  if (drag_) {
++    order.insert(order.begin() + drag_->target_slot, drag_->button.get());
++  }
++
++  for (size_t slot = 0; slot < order.size(); ++slot) {
++    GroupTabButton* button = order[slot];
++    button->SetHorizontal(horizontal);
++    if (!drag_ || button != drag_->button) {
++      PlaceButton(button, GetSlotBounds(static_cast<int>(slot)));
++      continue;
++    }
++    // The dragged tab follows the pointer, kept within the tab range.
++    gfx::Rect bounds = GetSlotBounds(0);
++    const gfx::Rect last = GetSlotBounds(static_cast<int>(order.size()) - 1);
++    if (horizontal) {
++      bounds.set_x(std::clamp(drag_->position, bounds.x(), last.x()));
++    } else {
++      bounds.set_y(std::clamp(drag_->position, bounds.y(), last.y()));
++    }
++    button->SetBoundsRect(bounds);
++  }
++}
++
+ bool GroupTabStripView::OnMouseWheel(const ui::MouseWheelEvent& event) {
+   const int delta = IsHorizontal() && event.x_offset() != 0 ? event.x_offset()
+                                                             : event.y_offset();
+@@ -280,7 +442,9 @@ void GroupTabStripView::OnTabWillBeRemoved(tabs::TabInterface* tab, int index) {
+   if (it == buttons_.end()) {
+     return;
+   }
++  CancelDrag();
+   GroupTabButton* button = *it;
++  StopAnimating(button);
+   buttons_.erase(it);
+   viewport_->RemoveChildViewT(button);
+   InvalidateLayout();
+@@ -337,6 +501,10 @@ void GroupTabStripView::Update() {
+   const bool same_tabs = std::ranges::equal(
+       tabs, buttons_, {}, {},
+       [](const raw_ptr<GroupTabButton>& b) { return b->tab(); });
++  if (!same_tabs || group_ != old_group) {
++    // Slots shifted under the pointer.
++    CancelDrag();
++  }
+   if (!same_tabs) {
+     std::vector<raw_ptr<GroupTabButton>> new_buttons;
+     for (auto* tab : tabs) {
+@@ -356,6 +524,7 @@ void GroupTabStripView::Update() {
+     }
+     buttons_ = std::move(new_buttons);
+     for (GroupTabButton* button : stale) {
++      StopAnimating(button);
+       viewport_->RemoveChildViewT(button);
+     }
+     // Keep focus order equal to visual order.
+@@ -424,6 +593,7 @@ void GroupTabStripView::UpdateGroupColor() {
+ 
+ void GroupTabStripView::OnPrefChanged() {
+   // Orientation, side or width may have changed.
++  CancelDrag();
+   Update();
+   PreferredSizeChanged();
+ }
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_strip_view.h b/browser/ui/views/tabs/group_strip/group_tab_strip_view.h
+index fee649e866d..084f5d8ce17 100644
+--- a/browser/ui/views/tabs/group_strip/group_tab_strip_view.h
++++ b/browser/ui/views/tabs/group_strip/group_tab_strip_view.h
+@@ -6,6 +6,7 @@
+ #ifndef BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_STRIP_VIEW_H_
+ #define BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_STRIP_VIEW_H_
+ 
++#include <memory>
+ #include <optional>
+ #include <vector>
+ 
+@@ -27,6 +28,7 @@ class TabInterface;
+ }  // namespace tabs
+ 
+ namespace views {
++class BoundsAnimator;
+ class ImageButton;
+ }  // namespace views
+ 
+@@ -60,6 +62,14 @@ class GroupTabStripView : public views::View, public TabStripModelObserver {
+                              ui::mojom::MenuSourceType source_type);
+   bool IsMiddleClickCloseEnabled() const;
+ 
++  // Drag to reorder, within the group. Points are in viewport coordinates.
++  bool CanDragTab(tabs::TabInterface* tab) const;
++  void StartDrag(GroupTabButton* button, const gfx::Point& press_point);
++  void ContinueDrag(GroupTabButton* button, const gfx::Point& point);
++  // Moves the tab in the model unless `cancel` is true.
++  void EndDrag(GroupTabButton* button, bool cancel);
++  bool IsDragging() const { return drag_.has_value(); }
++
+   // views::View:
+   gfx::Size CalculatePreferredSize(
+       const views::SizeBounds& available_size) const override;
+@@ -98,6 +108,19 @@ class GroupTabStripView : public views::View, public TabStripModelObserver {
+   int GetTabExtent(int available) const;
+   int GetContentExtent(int tab_extent) const;
+   int GetViewportExtent() const;
++  // Bounds in the viewport of the tab shown at `slot`, using the tab extent of
++  // the last layout.
++  gfx::Rect GetSlotBounds(int slot) const;
++  // The slot whose center is nearest to a tab whose leading edge is at
++  // `position` in the viewport.
++  int GetSlotAt(int position) const;
++  // Moves a button, sliding it when it is already moving or a drag is active.
++  void PlaceButton(GroupTabButton* button, const gfx::Rect& bounds);
++  // Stops any slide on `button`; call before the button is destroyed.
++  void StopAnimating(GroupTabButton* button);
++  void CancelDrag();
++  // Positions the tab buttons in the viewport; Layout() sizes the viewport.
++  void LayoutButtons();
+ 
+   raw_ptr<BrowserView> browser_view_;
+   raw_ptr<TabStripModel> model_;
+@@ -109,8 +132,23 @@ class GroupTabStripView : public views::View, public TabStripModelObserver {
+   std::vector<raw_ptr<GroupTabButton>> buttons_;
+   raw_ptr<views::ImageButton> new_tab_button_ = nullptr;
+   int scroll_offset_ = 0;
++  // Tab width (horizontal) or row height (vertical) of the last layout.
++  int tab_extent_ = 0;
+   bool update_scheduled_ = false;
+ 
++  struct DragState {
++    raw_ptr<GroupTabButton> button;
++    int from_slot = 0;
++    int target_slot = 0;
++    // Pointer offset from the button's leading edge, along the strip's axis.
++    int grab_offset = 0;
++    // The button's leading edge in the viewport, along the strip's axis.
++    int position = 0;
++  };
++  std::optional<DragState> drag_;
++  // Slides the other tabs out of the way of a dragged tab.
++  std::unique_ptr<views::BoundsAnimator> bounds_animator_;
++
+   BooleanPrefMember group_strip_enabled_;
+   BooleanPrefMember vertical_tabs_enabled_;
+   BooleanPrefMember vertical_tabs_on_right_;
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_strip_view_browsertest.cc b/browser/ui/views/tabs/group_strip/group_tab_strip_view_browsertest.cc
+index a0faba727fd..379aa761ffa 100644
+--- a/browser/ui/views/tabs/group_strip/group_tab_strip_view_browsertest.cc
++++ b/browser/ui/views/tabs/group_strip/group_tab_strip_view_browsertest.cc
+@@ -5,6 +5,8 @@
+ 
+ #include "brave/browser/ui/views/tabs/group_strip/group_tab_strip_view.h"
+ 
++#include <vector>
++
+ #include "base/run_loop.h"
+ #include "brave/app/brave_command_ids.h"
+ #include "brave/browser/ui/tabs/brave_tab_prefs.h"
+@@ -15,6 +17,7 @@
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
+ #include "chrome/browser/ui/views/tabs/tab_strip.h"
+@@ -23,13 +26,25 @@
+ #include "components/prefs/pref_service.h"
+ #include "components/tab_groups/tab_group_color.h"
+ #include "components/tab_groups/tab_group_visual_data.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/test/browser_test.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include "ui/events/base_event_utils.h"
++#include "ui/events/event.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/types/event_type.h"
++#include "ui/gfx/animation/animation.h"
++#include "ui/gfx/animation/animation_test_api.h"
+ #include "ui/views/test/views_test_utils.h"
+ 
+ class GroupTabStripViewBrowserTest : public InProcessBrowserTest {
+  public:
++  // Drag tests read settled tab positions, so tabs snap instead of sliding.
++  GroupTabStripViewBrowserTest()
++      : animation_mode_(gfx::AnimationTestApi::SetRichAnimationRenderMode(
++            gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED)) {}
++
+   TabStripModel* model() { return browser()->GetTabStripModel(); }
+   PrefService* prefs() { return browser()->GetProfile()->GetPrefs(); }
+ 
+@@ -58,6 +73,50 @@ class GroupTabStripViewBrowserTest : public InProcessBrowserTest {
+     Settle();
+     return group;
+   }
++
++  // Left-drags the strip's button at `from` onto the center of the button at
++  // `to`, as a user would. Leaves the drag open unless `release` is true.
++  void DragButton(size_t from, size_t to, bool release = true) {
++    views::test::RunScheduledLayout(browser_view());
++    const auto& buttons = strip()->buttons_for_testing();
++    GroupTabButton* button = buttons[from];
++    const gfx::Point start = button->GetLocalBounds().CenterPoint();
++    gfx::Point end = buttons[to]->GetLocalBounds().CenterPoint();
++    views::View::ConvertPointToTarget(buttons[to], button, &end);
++
++    auto event = [](ui::EventType type, const gfx::Point& point, int flags) {
++      return ui::MouseEvent(type, point, point, ui::EventTimeForNow(), flags,
++                            ui::EF_LEFT_MOUSE_BUTTON);
++    };
++    button->OnMousePressed(event(ui::EventType::kMousePressed, start,
++                                 ui::EF_LEFT_MOUSE_BUTTON));
++    button->OnMouseDragged(event(ui::EventType::kMouseDragged, end,
++                                 ui::EF_LEFT_MOUSE_BUTTON));
++    if (release) {
++      button->OnMouseReleased(event(ui::EventType::kMouseReleased, end,
++                                    ui::EF_LEFT_MOUSE_BUTTON));
++    }
++  }
++
++  // Model tabs at `indices`, for comparing orders.
++  std::vector<tabs::TabInterface*> TabsAt(std::vector<int> indices) {
++    std::vector<tabs::TabInterface*> result;
++    for (int index : indices) {
++      result.push_back(model()->GetTabAtIndex(index));
++    }
++    return result;
++  }
++
++  std::vector<tabs::TabInterface*> ButtonTabs() {
++    std::vector<tabs::TabInterface*> result;
++    for (const auto& button : strip()->buttons_for_testing()) {
++      result.push_back(button->tab());
++    }
++    return result;
++  }
++
++ private:
++  gfx::AnimationTestApi::RenderModeResetter animation_mode_;
+ };
+ 
+ IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest, DefaultsToVerticalTabs) {
+@@ -187,3 +246,77 @@ IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest,
+   EXPECT_EQ(strip()->GetPreferredSize().width(), strip()->width());
+   EXPECT_GT(strip()->height(), 0);
+ }
++
++IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest, DragReordersTabs) {
++  const auto group = AddNotionGroup();
++  model()->ActivateTabAt(1);
++  Settle();
++  const auto before = TabsAt({1, 2, 3});
++
++  DragButton(0, 2);
++  Settle();
++
++  EXPECT_FALSE(strip()->IsDragging());
++  EXPECT_EQ(TabsAt({1, 2, 3}),
++            (std::vector<tabs::TabInterface*>{before[1], before[2], before[0]}));
++  for (int i = 1; i <= 3; ++i) {
++    EXPECT_EQ(group, model()->GetTabGroupForTab(i));
++  }
++  // The dragged tab was activated by the press and stays active.
++  EXPECT_EQ(3, model()->active_index());
++  EXPECT_EQ(TabsAt({1, 2, 3}), ButtonTabs());
++
++  // And back to the front.
++  DragButton(2, 0);
++  Settle();
++  EXPECT_EQ(TabsAt({1, 2, 3}), before);
++  EXPECT_EQ(TabsAt({1, 2, 3}), ButtonTabs());
++}
++
++IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest,
++                       DragReordersTabsInVerticalStrip) {
++  prefs()->SetBoolean(brave_tabs::kVerticalTabsEnabled, false);
++  AddNotionGroup();
++  model()->ActivateTabAt(3);
++  Settle();
++  ASSERT_FALSE(strip()->IsHorizontal());
++  const auto before = TabsAt({1, 2, 3});
++
++  DragButton(2, 1);
++  Settle();
++
++  EXPECT_EQ(TabsAt({1, 2, 3}),
++            (std::vector<tabs::TabInterface*>{before[0], before[2], before[1]}));
++  EXPECT_EQ(TabsAt({1, 2, 3}), ButtonTabs());
++}
++
++IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest,
++                       LostCaptureCancelsDrag) {
++  AddNotionGroup();
++  model()->ActivateTabAt(1);
++  Settle();
++  const auto before = TabsAt({1, 2, 3});
++
++  DragButton(0, 2, /*release=*/false);
++  EXPECT_TRUE(strip()->IsDragging());
++  strip()->buttons_for_testing()[0]->OnMouseCaptureLost();
++  Settle();
++
++  EXPECT_FALSE(strip()->IsDragging());
++  EXPECT_EQ(TabsAt({1, 2, 3}), before);
++}
++
++IN_PROC_BROWSER_TEST_F(GroupTabStripViewBrowserTest,
++                       ClosingTabCancelsDrag) {
++  AddNotionGroup();
++  model()->ActivateTabAt(1);
++  Settle();
++
++  DragButton(0, 2, /*release=*/false);
++  ASSERT_TRUE(strip()->IsDragging());
++  model()->CloseWebContentsAt(2, TabCloseTypes::CLOSE_NONE);
++  Settle();
++
++  EXPECT_FALSE(strip()->IsDragging());
++  EXPECT_EQ(2u, strip()->buttons_for_testing().size());
++}
+diff --git a/chromium_src/chrome/browser/ui/accelerator_table.cc b/chromium_src/chrome/browser/ui/accelerator_table.cc
+index a9968802aa1..94c161d8cd3 100644
+--- a/chromium_src/chrome/browser/ui/accelerator_table.cc
++++ b/chromium_src/chrome/browser/ui/accelerator_table.cc
+@@ -22,6 +22,12 @@ constexpr AcceleratorMapping kBraveAcceleratorMap[] = {
+     // Ctrl+Alt+T (Cmd+Alt+T on Mac)
+     {ui::VKEY_T, ui::EF_PLATFORM_ACCELERATOR | ui::EF_ALT_DOWN,
+      IDC_NEW_SPLIT_TAB},
++    // Braver: Alt+Shift+Right/Left walk the active group's tabs in last-used
++    // order (as in Neutron).
++    {ui::VKEY_RIGHT, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
++     IDC_BRAVER_NEXT_USED_TAB_IN_GROUP},
++    {ui::VKEY_LEFT, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
++     IDC_BRAVER_PREVIOUS_USED_TAB_IN_GROUP},
+ #if BUILDFLAG(IS_MAC)
+     // Command-Option-N
+     {ui::VKEY_N, ui::EF_ALT_DOWN | ui::EF_PLATFORM_ACCELERATOR,
+@@ -32,6 +38,26 @@ constexpr AcceleratorMapping kBraveAcceleratorMap[] = {
+     // brave://settings/system/shortcuts.
+     {ui::VKEY_N, ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN,
+      IDC_WINDOW_NEW_TAB_IN_GROUP},
++    // Braver: Alt+1..9 pick tabs in the group strip; Ctrl+1..9 keep picking
++    // rows of the main tab strip.
++    {ui::VKEY_1, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_0},
++    {ui::VKEY_NUMPAD1, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_0},
++    {ui::VKEY_2, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_1},
++    {ui::VKEY_NUMPAD2, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_1},
++    {ui::VKEY_3, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_2},
++    {ui::VKEY_NUMPAD3, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_2},
++    {ui::VKEY_4, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_3},
++    {ui::VKEY_NUMPAD4, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_3},
++    {ui::VKEY_5, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_4},
++    {ui::VKEY_NUMPAD5, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_4},
++    {ui::VKEY_6, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_5},
++    {ui::VKEY_NUMPAD6, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_5},
++    {ui::VKEY_7, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_6},
++    {ui::VKEY_NUMPAD7, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_6},
++    {ui::VKEY_8, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_7},
++    {ui::VKEY_NUMPAD8, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_GROUP_TAB_7},
++    {ui::VKEY_9, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_LAST_GROUP_TAB},
++    {ui::VKEY_NUMPAD9, ui::EF_ALT_DOWN, IDC_BRAVER_SELECT_LAST_GROUP_TAB},
+ #if BUILDFLAG(ENABLE_COMMANDER)
+     // Open Command with Ctrl+Space
+     {ui::VKEY_SPACE, ui::EF_CONTROL_DOWN, IDC_COMMANDER}
+@@ -60,6 +86,17 @@ std::vector<AcceleratorMapping> GetAcceleratorList() {
+   });
+ #endif
+ 
++#if !BUILDFLAG(IS_MAC)
++  // Braver: Linux binds Alt+1..9 to the same commands as Ctrl+1..9; those keys
++  // now select within the active group (see `kBraveAcceleratorMap`).
++  std::erase_if(accelerator_list, [](const AcceleratorMapping& m) {
++    return m.modifiers == ui::EF_ALT_DOWN &&
++           ((m.command_id >= IDC_SELECT_TAB_0 &&
++             m.command_id <= IDC_SELECT_TAB_7) ||
++            m.command_id == IDC_SELECT_LAST_TAB);
++  });
++#endif
++
+   base::Extend(accelerator_list, base::span(kBraveAcceleratorMap));
+ 
+   return accelerator_list;
+diff --git a/chromium_src/chrome/browser/ui/startup/DEPS b/chromium_src/chrome/browser/ui/startup/DEPS
+index 8464de038db..0dd4e408cce 100644
+--- a/chromium_src/chrome/browser/ui/startup/DEPS
++++ b/chromium_src/chrome/browser/ui/startup/DEPS
+@@ -1,4 +1,5 @@
+ include_rules = [
++  "+brave/browser/ui/tabs/braver_group_launcher.h",
+   "+brave/browser/ui/views/brave_origin",
+   "+brave/components/brave_origin/buildflags",
+   "+brave/components/containers/core/browser",
+diff --git a/chromium_src/chrome/browser/ui/startup/startup_browser_creator.cc b/chromium_src/chrome/browser/ui/startup/startup_browser_creator.cc
+index 5796a27309a..83fa9d3e318 100644
+--- a/chromium_src/chrome/browser/ui/startup/startup_browser_creator.cc
++++ b/chromium_src/chrome/browser/ui/startup/startup_browser_creator.cc
+@@ -7,6 +7,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/logging.h"
++#include "brave/browser/ui/tabs/braver_group_launcher.h"
+ #include "brave/components/brave_origin/buildflags/buildflags.h"
+ #include "brave/components/constants/brave_switches.h"
+ #include "brave/components/tor/buildflags/buildflags.h"
+@@ -98,6 +99,25 @@ void BraveStartupBrowserCreatorImpl::Launch(
+   }
+ #endif
+ 
++  // Braver: --braver-group opens or focuses a group. When the profile already
++  // has a window, skip the normal launch so no extra window opens; otherwise
++  // launch (and restore the session) first, then look for the group.
++  if (auto title = braver::GetRequestedGroupTitle(
++          profile, *StartupBrowserCreatorImpl::command_line_)) {
++    std::string token;
++    const bool has_window = braver::HasTabbedBrowser(profile);
++    if (has_window) {
++      token = braver::TakeActivationToken(
++          *StartupBrowserCreatorImpl::command_line_);
++    } else {
++      StartupBrowserCreatorImpl::Launch(profile, process_startup,
++                                        restore_tabbed_browser);
++    }
++    braver::OpenGroup(profile, std::move(*title), std::move(token),
++                      /*close_blank_tab=*/!has_window);
++    return;
++  }
++
+   StartupBrowserCreatorImpl::Launch(profile, process_startup,
+                                     restore_tabbed_browser);
+ }
+diff --git a/components/constants/brave_switches.h b/components/constants/brave_switches.h
+index bcf388e94c5..6713ee50125 100644
+--- a/components/constants/brave_switches.h
++++ b/components/constants/brave_switches.h
+@@ -11,6 +11,10 @@ namespace switches {
+ // All switches in alphabetical order. The switches should be documented
+ // alongside the definition of their values in the .cc file.
+ 
++// Braver: opens or focuses the tab group with this title, in the profile
++// given by --profile-directory. Global shortcuts launch it.
++inline constexpr char kBraverGroup[] = "braver-group";
++
+ // Use custom update interval in sec
+ inline constexpr char kComponentUpdateIntervalInSec[] =
+     "component-update-interval-in-sec";
+diff --git a/components/resources/commands.grdp b/components/resources/commands.grdp
+index 5f2c217b7f9..d55b2bba8c5 100644
+--- a/components/resources/commands.grdp
++++ b/components/resources/commands.grdp
+@@ -433,6 +433,39 @@
+   <message name="IDS_IDC_BLOCK_ELEMENTS" desc="Name of the command/shortcut that launches the element picker to block page elements">
+     Block elements
+   </message>
++  <message name="IDS_IDC_BRAVER_NEXT_USED_TAB_IN_GROUP" desc="Name of the shortcut that switches to the group's tab used before the current one">
++    Next used tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_PREVIOUS_USED_TAB_IN_GROUP" desc="Name of the shortcut that switches back toward the group's most recently used tab">
++    Previous used tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_GROUP_TAB_0" desc="Name of the shortcut that switches to the first tab of the current tab group">
++    Select first tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_GROUP_TAB_1" desc="Name of the shortcut that switches to the second tab of the current tab group">
++    Select second tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_GROUP_TAB_2" desc="Name of the shortcut that switches to the third tab of the current tab group">
++    Select third tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_GROUP_TAB_3" desc="Name of the shortcut that switches to the fourth tab of the current tab group">
++    Select fourth tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_GROUP_TAB_4" desc="Name of the shortcut that switches to the fifth tab of the current tab group">
++    Select fifth tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_GROUP_TAB_5" desc="Name of the shortcut that switches to the sixth tab of the current tab group">
++    Select sixth tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_GROUP_TAB_6" desc="Name of the shortcut that switches to the seventh tab of the current tab group">
++    Select seventh tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_GROUP_TAB_7" desc="Name of the shortcut that switches to the eighth tab of the current tab group">
++    Select eighth tab in group
++  </message>
++  <message name="IDS_IDC_BRAVER_SELECT_LAST_GROUP_TAB" desc="Name of the shortcut that switches to the last tab of the current tab group">
++    Select last tab in group
++  </message>
+   <message name="IDS_IDC_SHOW_PLAYLIST_BUBBLE">
+     Show playlist bubble
+   </message>

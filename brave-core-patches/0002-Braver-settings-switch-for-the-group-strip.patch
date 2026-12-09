@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "peter.vas" <peter.vas@eset.sk>
+Date: Thu, 19 Nov 2026 12:25:44 +0100
+Subject: [PATCH 02/10] Braver: settings switch for the group strip
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/brave_settings_strings.grdp                           | 6 ++++++
+ .../extensions/api/settings_private/brave_prefs_util.cc   | 4 ++++
+ .../resources/settings/brave_appearance_page/tabs.html    | 8 ++++++++
+ .../settings/brave_settings_localized_strings_provider.cc | 4 ++++
+ 4 files changed, 22 insertions(+)
+
+diff --git a/app/brave_settings_strings.grdp b/app/brave_settings_strings.grdp
+index 38229ee55b7..09b8be359c2 100644
+--- a/app/brave_settings_strings.grdp
++++ b/app/brave_settings_strings.grdp
+@@ -200,6 +200,12 @@
+   <message name="IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_SHOW_VERTICAL_TABS" desc="The label for showing tabs vertically">
+     Use vertical tabs
+   </message>
++  <message name="IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_USE_GROUP_STRIP" desc="The label for showing a tab group's tabs in their own strip">
++    Show a group's tabs in their own strip
++  </message>
++  <message name="IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_USE_GROUP_STRIP_DESC" desc="The description for showing a tab group's tabs in their own strip">
++    Groups appear as single rows. The active group's tabs show in a separate strip.
++  </message>
+   <message name="IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_USE_TREE_TABS" desc="The label for using tree tabs" formatter_data="webui=BraveSettings">
+     Use tree tabs
+   </message>
+diff --git a/browser/extensions/api/settings_private/brave_prefs_util.cc b/browser/extensions/api/settings_private/brave_prefs_util.cc
+index 8c87f35ffe0..57408454ed7 100644
+--- a/browser/extensions/api/settings_private/brave_prefs_util.cc
++++ b/browser/extensions/api/settings_private/brave_prefs_util.cc
+@@ -397,6 +397,10 @@ const PrefsUtil::TypedPrefMap& BravePrefsUtil::GetAllowlistedKeys() {
+   (*s_brave_allowlist)[brave_tabs::kVerticalTabsShowToggleButton] =
+       settings_api::PrefType::kBoolean;
+ 
++  // Tab group strip pref
++  (*s_brave_allowlist)[brave_tabs::kGroupStripEnabled] =
++      settings_api::PrefType::kBoolean;
++
+   // Horizontal tabs settings
+   (*s_brave_allowlist)[brave_tabs::kCompactHorizontalTabs] =
+       settings_api::PrefType::kBoolean;
+diff --git a/browser/resources/settings/brave_appearance_page/tabs.html b/browser/resources/settings/brave_appearance_page/tabs.html
+index 089d85a2f38..98f210f15e8 100644
+--- a/browser/resources/settings/brave_appearance_page/tabs.html
++++ b/browser/resources/settings/brave_appearance_page/tabs.html
+@@ -93,6 +93,14 @@
+   </div>
+ </template> <!-- vertical_tabs_enabled.value -->
+ 
++<!-- Group strip -->
++<settings-toggle-button
++  pref-key="braver.tabs.group_strip_enabled"
++  class="cr-row"
++  label="$i18n{appearanceSettingsTabsUseGroupStrip}"
++  sub-label="$i18n{appearanceSettingsTabsUseGroupStripDesc}">
++</settings-toggle-button>
++
+ <!-- Tab speaker icons function  -->
+ <settings-toggle-button
+   pref-key="brave.tabs.mute_indicator_not_clickable"
+diff --git a/browser/ui/webui/settings/brave_settings_localized_strings_provider.cc b/browser/ui/webui/settings/brave_settings_localized_strings_provider.cc
+index a2d9c819c46..50db09c24c0 100644
+--- a/browser/ui/webui/settings/brave_settings_localized_strings_provider.cc
++++ b/browser/ui/webui/settings/brave_settings_localized_strings_provider.cc
+@@ -331,6 +331,10 @@ void BraveAddCommonStrings(content::WebUIDataSource* html_source,
+        IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_SECTION},
+       {"appearanceSettingsTabsUseVerticalTabs",
+        IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_SHOW_VERTICAL_TABS},
++      {"appearanceSettingsTabsUseGroupStrip",
++       IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_USE_GROUP_STRIP},
++      {"appearanceSettingsTabsUseGroupStripDesc",
++       IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_USE_GROUP_STRIP_DESC},
+       {"appearanceSettingsTabsShowWindowTitle",
+        IDS_SETTINGS_APPEARANCE_SETTINGS_TABS_SHOW_TITLE_BAR},
+       {"appearanceSettingsTabsFloatOnMouseOver",

@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "peter.vas" <peter.vas@eset.sk>
+Date: Fri, 20 Nov 2026 12:50:49 +0100
+Subject: [PATCH 08/10] Make ThinLTO link threads configurable
+
+Linking with all 24 threads can exceed a 32 GB machine's memory.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ patches/build-config-compiler-BUILD.gn.patch | 25 ++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+ create mode 100644 patches/build-config-compiler-BUILD.gn.patch
+
+diff --git a/patches/build-config-compiler-BUILD.gn.patch b/patches/build-config-compiler-BUILD.gn.patch
+new file mode 100644
+index 00000000000..4c58af8f66a
+--- /dev/null
++++ b/patches/build-config-compiler-BUILD.gn.patch
+@@ -0,0 +1,25 @@
++diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
++index c106acfca9f331c7e04689d127c1bc42e061c7d1..25a783c145c5458d1d77cdf2c1aaa4b2d7ae15e8 100644
++--- a/build/config/compiler/BUILD.gn
+++++ b/build/config/compiler/BUILD.gn
++@@ -53,6 +53,11 @@ declare_args() {
++   lld_path = default_lld_path
++ }
++ 
+++declare_args() {
+++  # ThinLTO backend threads per link; fewer threads lower peak link memory.
+++  thinlto_jobs = "all"
+++}
+++
++ declare_args() {
++   # Normally, Android builds are lightly optimized, even for debug builds, to
++   # keep binary size down. Setting this flag to true disables such optimization
++@@ -835,7 +840,7 @@ config("compiler") {
++       # and let it use all cores.
++       # TODO(thakis): Check if '=0' (that is, number of cores, instead
++       # of "all" which means number of hardware threads) is faster.
++-      ldflags += [ "-Wl,--thinlto-jobs=all" ]
+++      ldflags += [ "-Wl,--thinlto-jobs=$thinlto_jobs" ]
++ 
++       if (is_chromeos) {
++         # ARM was originally set lower than x86 to keep the size

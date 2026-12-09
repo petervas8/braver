@@ -1,0 +1,1487 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "peter.vas" <peter.vas@eset.sk>
+Date: Thu, 19 Nov 2026 12:32:22 +0100
+Subject: [PATCH 03/10] Braver: group tab strip and group default URL field
+
+- GroupTabStripView shows the active group's tabs on the axis opposite the
+  main strip: above the page when tabs are vertical, beside it otherwise.
+- The tab group editor gets a Default URL field used by New tab in group.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/brave_generated_resources.grd             |   5 +
+ browser/ui/BUILD.gn                           |   6 +
+ browser/ui/views/frame/brave_browser_view.cc  |   8 +
+ browser/ui/views/frame/brave_browser_view.h   |   3 +
+ .../brave_browser_view_tabbed_layout_impl.cc  |  41 ++
+ .../brave_browser_view_tabbed_layout_impl.h   |   3 +
+ .../tabs/braver_group_default_url_field.cc    | 130 ++++++
+ .../tabs/braver_group_default_url_field.h     |  73 +++
+ .../tabs/group_strip/group_tab_button.cc      | 322 +++++++++++++
+ .../views/tabs/group_strip/group_tab_button.h |  95 ++++
+ .../tabs/group_strip/group_tab_strip_view.cc  | 434 ++++++++++++++++++
+ .../tabs/group_strip/group_tab_strip_view.h   | 120 +++++
+ .../views/frame/layout/browser_view_layout.h  |   4 +
+ .../groups/tab_group_editor_bubble_view.cc    |  31 ++
+ ...oups-tab_group_editor_bubble_view.cc.patch |  10 +-
+ 15 files changed, 1284 insertions(+), 1 deletion(-)
+ create mode 100644 browser/ui/views/tabs/braver_group_default_url_field.cc
+ create mode 100644 browser/ui/views/tabs/braver_group_default_url_field.h
+ create mode 100644 browser/ui/views/tabs/group_strip/group_tab_button.cc
+ create mode 100644 browser/ui/views/tabs/group_strip/group_tab_button.h
+ create mode 100644 browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
+ create mode 100644 browser/ui/views/tabs/group_strip/group_tab_strip_view.h
+ create mode 100644 chromium_src/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+
+diff --git a/app/brave_generated_resources.grd b/app/brave_generated_resources.grd
+index 60dbd29ad5d..dc6608d58ee 100644
+--- a/app/brave_generated_resources.grd
++++ b/app/brave_generated_resources.grd
+@@ -824,6 +824,11 @@ Or change later at <ph name="SETTINGS_EXTENIONS_LINK">$2<ex>brave://settings/ext
+         <message name="IDS_SPLIT_VIEW_A11Y_SEPARATOR_MENU_BUTTON" desc="The a11y text for the separator menu button in split view">
+           Split view menu button
+         </message>
++
++        <!-- Tab group editor -->
++        <message name="IDS_BRAVER_TAB_GROUP_DEFAULT_URL_PLACEHOLDER" desc="Placeholder and accessible name for the tab group editor field that sets the URL new tabs in the group open with">
++          Default URL for new tabs
++        </message>
+       </if>
+ 
+       <!-- Brave Ads -->
+diff --git a/browser/ui/BUILD.gn b/browser/ui/BUILD.gn
+index 6e7efa639b0..3b33bcabbe8 100644
+--- a/browser/ui/BUILD.gn
++++ b/browser/ui/BUILD.gn
+@@ -759,6 +759,12 @@ source_set("ui") {
+       "views/tabs/brave_tab_strip.h",
+       "views/tabs/brave_tab_strip_layout_helper.cc",
+       "views/tabs/brave_tab_strip_layout_helper.h",
++      "views/tabs/group_strip/group_tab_button.cc",
++      "views/tabs/group_strip/group_tab_button.h",
++      "views/tabs/group_strip/group_tab_strip_view.cc",
++      "views/tabs/group_strip/group_tab_strip_view.h",
++      "views/tabs/braver_group_default_url_field.cc",
++      "views/tabs/braver_group_default_url_field.h",
+       "views/tabs/dragging/dragging_tabs_session.cc",
+       "views/tabs/dragging/dragging_tabs_session.h",
+       "views/tabs/dragging/tab_drag_controller.cc",
+diff --git a/browser/ui/views/frame/brave_browser_view.cc b/browser/ui/views/frame/brave_browser_view.cc
+index 5c40035751e..8c40abc785e 100644
+--- a/browser/ui/views/frame/brave_browser_view.cc
++++ b/browser/ui/views/frame/brave_browser_view.cc
+@@ -41,6 +41,7 @@
+ #include "brave/browser/ui/views/frame/tab_strip_placement_coordinator.h"
+ #include "brave/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_container_view.h"
+ #include "brave/browser/ui/views/frame/vertical_tabs/vertical_tab_strip_region_view.h"
++#include "brave/browser/ui/views/tabs/group_strip/group_tab_strip_view.h"
+ #include "brave/browser/ui/views/location_bar/brave_location_bar_view.h"
+ #include "brave/browser/ui/views/omnibox/brave_omnibox_view_views.h"
+ #include "brave/browser/ui/views/side_panel/brave_side_panel_resize_area.h"
+@@ -800,6 +801,13 @@ void BraveBrowserView::AddedToWidget() {
+   GetBrowserViewLayout()->set_sidebar_container(sidebar_container_view_);
+ 
+   if (vertical_tab_strip_host_view_) {
++    // Braver: kept below the vertical tab strip in z-order, so a floating
++    // vertical strip draws over it.
++    group_tab_strip_view_ = AddChildViewAt(
++        std::make_unique<GroupTabStripView>(this),
++        GetIndexOf(vertical_tab_strip_host_view_).value_or(children().size()));
++    GetBrowserViewLayout()->set_group_tab_strip(group_tab_strip_view_);
++
+     vertical_tab_strip_container_view_ =
+         AddChildView(std::make_unique<BraveVerticalTabStripContainerView>(
+             this, vertical_tab_strip_host_view_));
+diff --git a/browser/ui/views/frame/brave_browser_view.h b/browser/ui/views/frame/brave_browser_view.h
+index da8dec0a049..c800a89a841 100644
+--- a/browser/ui/views/frame/brave_browser_view.h
++++ b/browser/ui/views/frame/brave_browser_view.h
+@@ -80,6 +80,7 @@ class SidebarContainerView;
+ class SidePanelEntry;
+ class TabStripPlacementCoordinator;
+ class BraveVerticalTabStripContainerView;
++class GroupTabStripView;
+ 
+ #if BUILDFLAG(ENABLE_BRAVE_WALLET)
+ class WalletButton;
+@@ -165,6 +166,7 @@ class BraveBrowserView : public BrowserView,
+   BraveVerticalTabStripContainerView* vertical_tab_strip_container_view() {
+     return vertical_tab_strip_container_view_;
+   }
++  GroupTabStripView* group_tab_strip_view() { return group_tab_strip_view_; }
+   bool ShowBraveHelpBubbleView(const std::string& text) override;
+ 
+   // BookmarkTabHelperObserver:
+@@ -355,6 +357,7 @@ class BraveBrowserView : public BrowserView,
+   raw_ptr<views::View> vertical_tab_strip_host_view_ = nullptr;
+   raw_ptr<BraveVerticalTabStripContainerView>
+       vertical_tab_strip_container_view_ = nullptr;
++  raw_ptr<GroupTabStripView> group_tab_strip_view_ = nullptr;
+   raw_ptr<FocusModeTitleBarView> focus_mode_title_bar_view_ = nullptr;
+   raw_ptr<FocusModeTopOverlay> focus_mode_top_overlay_ = nullptr;
+ 
+diff --git a/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.cc b/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.cc
+index 7d5094829d4..f4635d09a21 100644
+--- a/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.cc
++++ b/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.cc
+@@ -223,6 +223,8 @@ BraveBrowserViewTabbedLayoutImpl::CalculateProposedLayout(
+   // final bounds will be smaller than the original bounds.
+   InsetContentsContainerBounds(layout);
+ 
++  CalculateGroupTabStripLayout(layout);
++
+   // Proposed layout for the Brave vertical tab strip host.
+   if (delegate().ShouldShowVerticalTabs()) {
+     CalculateBraveVerticalTabStripLayout(layout, params);
+@@ -514,6 +516,45 @@ void BraveBrowserViewTabbedLayoutImpl::CalculateSideBarLayout(
+   layout.AddChild(views().sidebar_container, sidebar_bounds);
+ }
+ 
++void BraveBrowserViewTabbedLayoutImpl::CalculateGroupTabStripLayout(
++    ProposedLayout& layout) const {
++  views::View* strip = views().group_tab_strip;
++  if (!strip) {
++    return;
++  }
++  // This is a Braver view, so upstream never lays it out.
++  CHECK(!layout.GetLayoutFor(strip));
++
++  auto* contents_layout = layout.GetLayoutFor(views().multi_contents_view);
++  const gfx::Size preferred = strip->GetPreferredSize();
++  if (!contents_layout || !strip->GetVisible() || preferred.IsEmpty() ||
++      delegate().IsFullscreenForTab()) {
++    layout.AddChild(strip, gfx::Rect(), false);
++    return;
++  }
++
++  gfx::Rect& contents = contents_layout->bounds;
++  gfx::Rect strip_bounds = contents;
++  if (preferred.height() > 0) {
++    // Horizontal: a row of tabs directly above the page.
++    const int height = std::min(preferred.height(), contents.height());
++    strip_bounds.set_height(height);
++    contents.Inset(gfx::Insets::TLBR(height, 0, 0, 0));
++  } else {
++    // Vertical: a column of tabs beside the page, on the vertical tab side.
++    const int width = std::min(preferred.width(), contents.width());
++    if (IsVerticalTabStripLeading()) {
++      strip_bounds.set_width(width);
++      contents.Inset(gfx::Insets::TLBR(0, width, 0, 0));
++    } else {
++      strip_bounds.set_x(contents.right() - width);
++      strip_bounds.set_width(width);
++      contents.Inset(gfx::Insets::TLBR(0, 0, 0, width));
++    }
++  }
++  layout.AddChild(strip, strip_bounds);
++}
++
+ void BraveBrowserViewTabbedLayoutImpl::InsetContentsContainerBounds(
+     ProposedLayout& layout) const {
+   auto* contents_layout = layout.GetLayoutFor(views().multi_contents_view);
+diff --git a/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.h b/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.h
+index 2086adcbd84..a3edf1f13b0 100644
+--- a/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.h
++++ b/browser/ui/views/frame/layout/brave_browser_view_tabbed_layout_impl.h
+@@ -116,6 +116,9 @@ class BraveBrowserViewTabbedLayoutImpl : public BrowserViewTabbedLayoutImpl {
+   void CalculateSideBarLayout(ProposedLayout& layout,
+                               const BrowserLayoutParams& params) const;
+   void InsetContentsContainerBounds(ProposedLayout& layout) const;
++  // Braver: carves the group tab strip out of the contents area, above it
++  // when the strip is horizontal and beside it when vertical.
++  void CalculateGroupTabStripLayout(ProposedLayout& layout) const;
+   void AdjustInfobarLayout(ProposedLayout& layout,
+                            const BrowserLayoutParams params) const;
+ 
+diff --git a/browser/ui/views/tabs/braver_group_default_url_field.cc b/browser/ui/views/tabs/braver_group_default_url_field.cc
+new file mode 100644
+index 00000000000..4a1b4caa4ff
+--- /dev/null
++++ b/browser/ui/views/tabs/braver_group_default_url_field.cc
+@@ -0,0 +1,130 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/views/tabs/braver_group_default_url_field.h"
++
++#include <string>
++
++#include "base/functional/bind.h"
++#include "base/strings/utf_string_conversions.h"
++#include "brave/browser/ui/tabs/braver_group_tab_utils.h"
++#include "brave/grit/brave_generated_resources.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/tabs/public/tab_group.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/events/event.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/events/types/event_type.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/view_class_properties.h"
++#include "ui/views/widget/widget.h"
++#include "url/gurl.h"
++
++namespace braver {
++
++GroupDefaultUrlField::GroupDefaultUrlField(BrowserWindowInterface* browser,
++                                           const tab_groups::TabGroupId& group)
++    : browser_(browser), group_(group) {
++  browser_close_subscription_ = browser_->RegisterBrowserDidClose(
++      base::BindRepeating(&GroupDefaultUrlField::OnBrowserDidClose,
++                          base::Unretained(this)));
++
++  const std::u16string label =
++      l10n_util::GetStringUTF16(IDS_BRAVER_TAB_GROUP_DEFAULT_URL_PLACEHOLDER);
++  SetPlaceholderText(label);
++  GetViewAccessibility().SetName(label);
++  SetTextInputType(ui::TEXT_INPUT_TYPE_URL);
++  set_controller(this);
++
++  const GURL url = GetGroupDefaultUrl(GetPrefs(), GetGroupTitle());
++  SetText(base::UTF8ToUTF16(url.is_valid() ? url.spec() : std::string()));
++  UpdateEnabledState();
++
++  browser_->GetTabStripModel()->AddObserver(this);
++}
++
++// TabStripModelObserver's destructor stops observing the tab strip model.
++GroupDefaultUrlField::~GroupDefaultUrlField() = default;
++
++void GroupDefaultUrlField::ContentsChanged(views::Textfield* sender,
++                                           const std::u16string& new_contents) {
++  // The title is read now since it can be edited in the same bubble.
++  SetGroupDefaultUrl(GetPrefs(), GetGroupTitle(),
++                     base::UTF16ToUTF8(new_contents));
++}
++
++bool GroupDefaultUrlField::HandleKeyEvent(views::Textfield* sender,
++                                          const ui::KeyEvent& key_event) {
++  // Match the title field: Escape and Return close the bubble.
++  if (key_event.type() != ui::EventType::kKeyPressed || !GetWidget()) {
++    return false;
++  }
++  if (key_event.key_code() == ui::VKEY_ESCAPE) {
++    GetWidget()->CloseWithReason(views::Widget::ClosedReason::kEscKeyPressed);
++    return true;
++  }
++  if (key_event.key_code() == ui::VKEY_RETURN) {
++    GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
++    return true;
++  }
++  return false;
++}
++
++void GroupDefaultUrlField::OnTabGroupChanged(const TabGroupChange& change) {
++  if (change.group == group_ &&
++      change.type == TabGroupChange::kVisualsChanged) {
++    UpdateEnabledState();
++  }
++}
++
++std::u16string GroupDefaultUrlField::GetGroupTitle() const {
++  if (!browser_) {
++    return std::u16string();
++  }
++  const TabGroupModel* group_model =
++      browser_->GetTabStripModel()->group_model();
++  if (!group_model || !group_model->ContainsTabGroup(group_)) {
++    return std::u16string();
++  }
++  return group_model->GetTabGroup(group_)->visual_data()->title();
++}
++
++PrefService* GroupDefaultUrlField::GetPrefs() const {
++  return browser_ ? browser_->GetProfile()->GetPrefs() : nullptr;
++}
++
++void GroupDefaultUrlField::UpdateEnabledState() {
++  SetEnabled(!GroupKeyFromTitle(GetGroupTitle()).empty());
++}
++
++void GroupDefaultUrlField::OnBrowserDidClose(BrowserWindowInterface* browser) {
++  // The browser is going away; stop reading its profile and tab strip.
++  browser_ = nullptr;
++  SetEnabled(false);
++}
++
++BEGIN_METADATA(GroupDefaultUrlField)
++END_METADATA
++
++std::unique_ptr<views::View> CreateGroupDefaultUrlField(
++    BrowserWindowInterface* browser,
++    const tab_groups::TabGroupId& group,
++    const gfx::Insets& control_insets) {
++  auto field = std::make_unique<GroupDefaultUrlField>(browser, group);
++  // The title field above already adds a bottom margin.
++  field->SetProperty(views::kMarginsKey,
++                     gfx::Insets::TLBR(0, control_insets.left(),
++                                       control_insets.top(),
++                                       control_insets.right()));
++  return field;
++}
++
++}  // namespace braver
+diff --git a/browser/ui/views/tabs/braver_group_default_url_field.h b/browser/ui/views/tabs/braver_group_default_url_field.h
+new file mode 100644
+index 00000000000..d32ec70fba8
+--- /dev/null
++++ b/browser/ui/views/tabs/braver_group_default_url_field.h
+@@ -0,0 +1,73 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_VIEWS_TABS_BRAVER_GROUP_DEFAULT_URL_FIELD_H_
++#define BRAVE_BROWSER_UI_VIEWS_TABS_BRAVER_GROUP_DEFAULT_URL_FIELD_H_
++
++#include <memory>
++#include <string>
++
++#include "base/callback_list.h"
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/controls/textfield/textfield.h"
++#include "ui/views/controls/textfield/textfield_controller.h"
++
++class BrowserWindowInterface;
++class PrefService;
++
++namespace gfx {
++class Insets;
++}  // namespace gfx
++
++namespace braver {
++
++// Field in the tab group editor bubble that edits the URL new tabs in the
++// group open with. Saves on every edit and is disabled while the group has no
++// title, since default URLs are keyed by title.
++class GroupDefaultUrlField : public views::Textfield,
++                             public views::TextfieldController,
++                             public TabStripModelObserver {
++  METADATA_HEADER(GroupDefaultUrlField, views::Textfield)
++
++ public:
++  GroupDefaultUrlField(BrowserWindowInterface* browser,
++                       const tab_groups::TabGroupId& group);
++  GroupDefaultUrlField(const GroupDefaultUrlField&) = delete;
++  GroupDefaultUrlField& operator=(const GroupDefaultUrlField&) = delete;
++  ~GroupDefaultUrlField() override;
++
++  // views::TextfieldController:
++  void ContentsChanged(views::Textfield* sender,
++                       const std::u16string& new_contents) override;
++  bool HandleKeyEvent(views::Textfield* sender,
++                      const ui::KeyEvent& key_event) override;
++
++  // TabStripModelObserver:
++  void OnTabGroupChanged(const TabGroupChange& change) override;
++
++ private:
++  std::u16string GetGroupTitle() const;
++  PrefService* GetPrefs() const;
++  void UpdateEnabledState();
++  void OnBrowserDidClose(BrowserWindowInterface* browser);
++
++  raw_ptr<BrowserWindowInterface> browser_;
++  const tab_groups::TabGroupId group_;
++  base::CallbackListSubscription browser_close_subscription_;
++};
++
++// Builds the field for TabGroupEditorBubbleView. `control_insets` are the
++// bubble's control insets, used to line the field up with the title field.
++std::unique_ptr<views::View> CreateGroupDefaultUrlField(
++    BrowserWindowInterface* browser,
++    const tab_groups::TabGroupId& group,
++    const gfx::Insets& control_insets);
++
++}  // namespace braver
++
++#endif  // BRAVE_BROWSER_UI_VIEWS_TABS_BRAVER_GROUP_DEFAULT_URL_FIELD_H_
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_button.cc b/browser/ui/views/tabs/group_strip/group_tab_button.cc
+new file mode 100644
+index 00000000000..3dc5c598b0b
+--- /dev/null
++++ b/browser/ui/views/tabs/group_strip/group_tab_button.cc
+@@ -0,0 +1,322 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/views/tabs/group_strip/group_tab_button.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "brave/browser/ui/views/tabs/group_strip/group_tab_strip_view.h"
++#include "brave/components/vector_icons/vector_icons.h"
++#include "cc/paint/paint_flags.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/tabs/alert/tab_alert_icon.h"
++#include "chrome/browser/ui/tabs/tab_style.h"
++#include "chrome/grit/generated_resources.h"
++#include "ui/strings/grit/ui_strings.h"
++#include "components/tabs/public/tab_interface.h"
++#include "components/tabs/public/tab_network_state.h"
++#include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/color/color_provider.h"
++#include "ui/events/event.h"
++#include "ui/gfx/canvas.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_f.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/animation/ink_drop.h"
++#include "ui/views/controls/button/button_controller.h"
++#include "ui/views/controls/button/image_button.h"
++#include "ui/views/controls/button/image_button_factory.h"
++#include "ui/views/controls/highlight_path_generator.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/controls/throbber.h"
++#include "ui/views/widget/widget.h"
++
++namespace {
++
++constexpr int kIconSize = 16;
++constexpr int kCloseButtonSize = 20;
++constexpr int kLeadingPadding = 8;
++constexpr int kTrailingPadding = 4;
++constexpr int kSpacing = 6;
++// The static cue for the active tab, in the group's color.
++constexpr int kIndicatorThickness = 2;
++constexpr int kIndicatorInset = 8;
++
++}  // namespace
++
++GroupTabButton::GroupTabButton(GroupTabStripView* strip,
++                               tabs::TabInterface* tab)
++    : strip_(strip), tab_(tab) {
++  // Tabs activate on press, like the main tab strip.
++  button_controller()->set_notify_action(
++      views::ButtonController::NotifyAction::kOnPress);
++  SetCallback(base::BindRepeating(
++      [](GroupTabButton* self) { self->strip_->ActivateTab(self->tab_); },
++      base::Unretained(this)));
++  set_context_menu_controller(this);
++  // Keep the hover state while the pointer is over the close button.
++  SetNotifyEnterExitOnChild(true);
++  // Tab switching is high frequency, so there is no ink drop animation; the
++  // background changes instantly in OnPaintBackground().
++  views::InkDrop::Get(this)->SetMode(views::InkDropHost::InkDropMode::OFF);
++  views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(),
++                                                kCornerRadius);
++  GetViewAccessibility().SetRole(ax::mojom::Role::kTab);
++
++  favicon_ = AddChildView(std::make_unique<views::ImageView>());
++  favicon_->SetImageSize(gfx::Size(kIconSize, kIconSize));
++  favicon_->SetCanProcessEventsWithinSubtree(false);
++
++  throbber_ = AddChildView(std::make_unique<views::Throbber>(kIconSize));
++  throbber_->SetVisible(false);
++  throbber_->SetCanProcessEventsWithinSubtree(false);
++
++  title_ = AddChildView(std::make_unique<views::Label>());
++  title_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  title_->SetElideBehavior(gfx::FADE_TAIL);
++  title_->SetAutoColorReadabilityEnabled(false);
++  title_->SetCanProcessEventsWithinSubtree(false);
++
++  alert_ = AddChildView(std::make_unique<views::ImageView>());
++  alert_->SetImageSize(gfx::Size(kIconSize, kIconSize));
++  alert_->SetVisible(false);
++  alert_->SetCanProcessEventsWithinSubtree(false);
++
++  close_button_ = AddChildView(views::CreateVectorImageButtonWithNativeTheme(
++      base::BindRepeating(
++          [](GroupTabButton* self) { self->strip_->CloseTab(self->tab_); },
++          base::Unretained(this)),
++      kLeoCloseIcon, kIconSize - 2));
++  close_button_->SetTooltipText(l10n_util::GetStringUTF16(IDS_APP_CLOSE));
++  views::InstallRoundRectHighlightPathGenerator(close_button_, gfx::Insets(),
++                                                kCloseButtonSize / 2);
++  close_button_->SetVisible(false);
++
++  tab_data_observer_ = std::make_unique<tabs::TabDataObserver>(tab_);
++  tab_data_subscription_ =
++      tab_data_observer_->RegisterTabDataChangedCallback(base::BindRepeating(
++          &GroupTabButton::OnTabDataChanged, base::Unretained(this)));
++  data_ = tab_data_observer_->tab_data();
++  UpdateContents();
++}
++
++GroupTabButton::~GroupTabButton() = default;
++
++void GroupTabButton::SetActive(bool active) {
++  if (active_ == active) {
++    return;
++  }
++  active_ = active;
++  GetViewAccessibility().SetIsSelected(active_);
++  UpdateColors();
++  InvalidateLayout();
++  SchedulePaint();
++}
++
++void GroupTabButton::SetGroupColor(SkColor color) {
++  if (group_color_ == color) {
++    return;
++  }
++  group_color_ = color;
++  SchedulePaint();
++}
++
++void GroupTabButton::SetHorizontal(bool horizontal) {
++  if (horizontal_ == horizontal) {
++    return;
++  }
++  horizontal_ = horizontal;
++  InvalidateLayout();
++  SchedulePaint();
++}
++
++void GroupTabButton::Layout(PassKey) {
++  const gfx::Rect bounds = GetLocalBounds();
++  const int icon_y = (bounds.height() - kIconSize) / 2;
++  const bool compact = bounds.width() < kCompactWidth;
++
++  if (compact) {
++    // Too narrow for a title: center the favicon alone.
++    const gfx::Rect icon_bounds((bounds.width() - kIconSize) / 2, icon_y,
++                                kIconSize, kIconSize);
++    favicon_->SetBoundsRect(icon_bounds);
++    throbber_->SetBoundsRect(icon_bounds);
++    title_->SetVisible(false);
++    alert_->SetBoundsRect(gfx::Rect());
++    close_button_->SetVisible(false);
++    return;
++  }
++
++  int x = kLeadingPadding;
++  const gfx::Rect icon_bounds(x, icon_y, kIconSize, kIconSize);
++  favicon_->SetBoundsRect(icon_bounds);
++  throbber_->SetBoundsRect(icon_bounds);
++  x += kIconSize + kSpacing;
++
++  int trailing = bounds.width() - kTrailingPadding;
++  const bool show_close = active_ || IsHoveredOrPressed();
++  close_button_->SetVisible(show_close);
++  if (show_close) {
++    trailing -= kCloseButtonSize;
++    close_button_->SetBounds(trailing, (bounds.height() - kCloseButtonSize) / 2,
++                             kCloseButtonSize, kCloseButtonSize);
++    trailing -= kSpacing / 2;
++  }
++  if (alert_->GetVisible()) {
++    trailing -= kIconSize;
++    alert_->SetBounds(trailing, icon_y, kIconSize, kIconSize);
++    trailing -= kSpacing;
++  }
++
++  title_->SetVisible(true);
++  title_->SetBounds(x, 0, std::max(0, trailing - x), bounds.height());
++}
++
++void GroupTabButton::OnPaintBackground(gfx::Canvas* canvas) {
++  const auto* color_provider = GetColorProvider();
++  if (!color_provider) {
++    return;
++  }
++
++  const bool hovered = IsHoveredOrPressed();
++  if (active_ || hovered) {
++    const SkColor color = TabStyle::Get()->GetTabBackgroundColor(
++        active_ ? TabStyle::TabSelectionState::kActive
++                : TabStyle::TabSelectionState::kInactive,
++        /*hovered=*/!active_ && hovered, IsFrameActive(), color_provider);
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setColor(color);
++    canvas->DrawRoundRect(gfx::RectF(GetLocalBounds()), kCornerRadius, flags);
++  }
++
++  if (active_ && SkColorGetA(group_color_) != 0) {
++    // A colored bar marks the active tab even where its background is close to
++    // the strip's background.
++    gfx::Rect bar = GetLocalBounds();
++    if (horizontal_) {
++      bar.Inset(gfx::Insets::VH(0, kIndicatorInset));
++      bar.set_y(bar.bottom() - kIndicatorThickness);
++      bar.set_height(kIndicatorThickness);
++    } else {
++      bar.Inset(gfx::Insets::VH(kIndicatorInset, 0));
++      bar.set_width(kIndicatorThickness + 1);
++    }
++    cc::PaintFlags flags;
++    flags.setAntiAlias(true);
++    flags.setColor(group_color_);
++    canvas->DrawRoundRect(gfx::RectF(bar), kIndicatorThickness / 2.f, flags);
++  }
++}
++
++bool GroupTabButton::OnMousePressed(const ui::MouseEvent& event) {
++  if (event.IsOnlyMiddleMouseButton()) {
++    middle_button_pressed_ = strip_->IsMiddleClickCloseEnabled();
++    return middle_button_pressed_;
++  }
++  return views::Button::OnMousePressed(event);
++}
++
++void GroupTabButton::OnMouseReleased(const ui::MouseEvent& event) {
++  if (middle_button_pressed_ && event.IsOnlyMiddleMouseButton()) {
++    middle_button_pressed_ = false;
++    if (HitTestPoint(event.location())) {
++      strip_->CloseTab(tab_);
++    }
++    return;
++  }
++  views::Button::OnMouseReleased(event);
++}
++
++void GroupTabButton::StateChanged(ButtonState old_state) {
++  views::Button::StateChanged(old_state);
++  // Hover shows the close button and the hover background.
++  InvalidateLayout();
++  SchedulePaint();
++}
++
++void GroupTabButton::OnThemeChanged() {
++  views::Button::OnThemeChanged();
++  UpdateContents();
++}
++
++void GroupTabButton::ShowContextMenuForViewImpl(
++    views::View* source,
++    const gfx::Point& point,
++    ui::mojom::MenuSourceType source_type) {
++  strip_->ShowContextMenuForTab(tab_, point, source_type);
++}
++
++void GroupTabButton::OnTabDataChanged(TabChangeType change_type,
++                                      const tabs::TabData& data) {
++  data_ = data;
++  UpdateContents();
++}
++
++void GroupTabButton::UpdateContents() {
++  title_->SetText(data_.title);
++  SetTooltipText(data_.title);
++  GetViewAccessibility().SetName(data_.title);
++  close_button_->GetViewAccessibility().SetName(
++      l10n_util::GetStringFUTF16(IDS_ACCNAME_CLOSE_TAB, data_.title));
++
++  const bool loading =
++      data_.network_state == tabs::TabNetworkState::kWaiting ||
++      data_.network_state == tabs::TabNetworkState::kLoading;
++  if (loading && !data_.should_hide_throbber) {
++    favicon_->SetVisible(false);
++    throbber_->SetVisible(true);
++    throbber_->Start();
++  } else {
++    throbber_->Stop();
++    throbber_->SetVisible(false);
++    favicon_->SetVisible(data_.should_display_favicon);
++    favicon_->SetImage(data_.favicon);
++  }
++
++  const bool show_alert = data_.alert_state.has_value() &&
++                          *data_.alert_state != tabs::TabAlert::kNone;
++  alert_->SetVisible(show_alert);
++  if (show_alert) {
++    alert_->SetImage(tabs::GetAlertImageModel(
++        *data_.alert_state,
++        tabs::GetAlertIndicatorColor(*data_.alert_state, active_,
++                                     IsFrameActive())));
++  }
++
++  UpdateColors();
++  InvalidateLayout();
++  SchedulePaint();
++}
++
++void GroupTabButton::UpdateColors() {
++  const bool frame_active = IsFrameActive();
++  if (active_) {
++    title_->SetEnabledColor(frame_active
++                                ? kColorTabForegroundActiveFrameActive
++                                : kColorTabForegroundActiveFrameInactive);
++  } else {
++    title_->SetEnabledColor(frame_active
++                                ? kColorTabForegroundInactiveFrameActive
++                                : kColorTabForegroundInactiveFrameInactive);
++  }
++}
++
++bool GroupTabButton::IsFrameActive() const {
++  const auto* widget = GetWidget();
++  return !widget || widget->ShouldPaintAsActive();
++}
++
++bool GroupTabButton::IsHoveredOrPressed() const {
++  return GetState() == STATE_HOVERED || GetState() == STATE_PRESSED;
++}
++
++BEGIN_METADATA(GroupTabButton)
++END_METADATA
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_button.h b/browser/ui/views/tabs/group_strip/group_tab_button.h
+new file mode 100644
+index 00000000000..3c862de7e78
+--- /dev/null
++++ b/browser/ui/views/tabs/group_strip/group_tab_button.h
+@@ -0,0 +1,95 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_BUTTON_H_
++#define BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_BUTTON_H_
++
++#include <memory>
++
++#include "base/callback_list.h"
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/tabs/tab_change_type.h"
++#include "chrome/browser/ui/tabs/tab_data.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/context_menu_controller.h"
++#include "ui/views/controls/button/button.h"
++
++class GroupTabStripView;
++
++namespace tabs {
++class TabInterface;
++}  // namespace tabs
++
++namespace views {
++class ImageButton;
++class ImageView;
++class Label;
++class Throbber;
++}  // namespace views
++
++// One tab in the group strip. Mirrors a hidden tab of the main tab strip.
++class GroupTabButton : public views::Button,
++                       public views::ContextMenuController {
++  METADATA_HEADER(GroupTabButton, views::Button)
++
++ public:
++  static constexpr int kHeight = 28;
++  static constexpr int kCornerRadius = 8;
++  // Below this width only the favicon is shown.
++  static constexpr int kCompactWidth = 64;
++
++  GroupTabButton(GroupTabStripView* strip, tabs::TabInterface* tab);
++  GroupTabButton(const GroupTabButton&) = delete;
++  GroupTabButton& operator=(const GroupTabButton&) = delete;
++  ~GroupTabButton() override;
++
++  tabs::TabInterface* tab() const { return tab_; }
++
++  void SetActive(bool active);
++  bool active() const { return active_; }
++  void SetGroupColor(SkColor color);
++  void SetHorizontal(bool horizontal);
++
++  // views::Button:
++  void Layout(PassKey) override;
++  void OnPaintBackground(gfx::Canvas* canvas) override;
++  bool OnMousePressed(const ui::MouseEvent& event) override;
++  void OnMouseReleased(const ui::MouseEvent& event) override;
++  void StateChanged(ButtonState old_state) override;
++  void OnThemeChanged() override;
++
++  // views::ContextMenuController:
++  void ShowContextMenuForViewImpl(
++      views::View* source,
++      const gfx::Point& point,
++      ui::mojom::MenuSourceType source_type) override;
++
++ private:
++  void OnTabDataChanged(TabChangeType change_type, const tabs::TabData& data);
++  void UpdateContents();
++  void UpdateColors();
++  bool IsFrameActive() const;
++  bool IsHoveredOrPressed() const;
++
++  raw_ptr<GroupTabStripView> strip_;
++  raw_ptr<tabs::TabInterface> tab_;
++  std::unique_ptr<tabs::TabDataObserver> tab_data_observer_;
++  base::CallbackListSubscription tab_data_subscription_;
++  tabs::TabData data_;
++
++  bool active_ = false;
++  bool horizontal_ = true;
++  bool middle_button_pressed_ = false;
++  SkColor group_color_ = SK_ColorTRANSPARENT;
++
++  raw_ptr<views::ImageView> favicon_ = nullptr;
++  raw_ptr<views::Throbber> throbber_ = nullptr;
++  raw_ptr<views::Label> title_ = nullptr;
++  raw_ptr<views::ImageView> alert_ = nullptr;
++  raw_ptr<views::ImageButton> close_button_ = nullptr;
++};
++
++#endif  // BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_BUTTON_H_
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc b/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
+new file mode 100644
+index 00000000000..8c79dd02bc4
+--- /dev/null
++++ b/browser/ui/views/tabs/group_strip/group_tab_strip_view.cc
+@@ -0,0 +1,434 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/views/tabs/group_strip/group_tab_strip_view.h"
++
++#include <algorithm>
++#include <memory>
++#include <utility>
++
++#include "base/containers/contains.h"
++#include "base/functional/bind.h"
++#include "base/task/single_thread_task_runner.h"
++#include "brave/app/brave_command_ids.h"
++#include "brave/browser/ui/tabs/brave_tab_prefs.h"
++#include "brave/browser/ui/tabs/public/vertical_tab_controller.h"
++#include "brave/browser/ui/views/tabs/group_strip/group_tab_button.h"
++#include "brave/components/vector_icons/vector_icons.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h"
++#include "chrome/browser/ui/views/tabs/tab.h"
++#include "chrome/browser/ui/views/tabs/tab_strip.h"
++#include "chrome/browser/ui/views/tabs/tab_strip_controller.h"
++#include "chrome/grit/generated_resources.h"
++#include "components/tabs/public/tab_group.h"
++#include "components/tabs/public/tab_interface.h"
++#include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/base/l10n/l10n_util.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/color/color_provider.h"
++#include "ui/events/event.h"
++#include "ui/gfx/canvas.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/controls/button/image_button.h"
++#include "ui/views/controls/button/image_button_factory.h"
++#include "ui/views/controls/highlight_path_generator.h"
++#include "ui/views/view_utils.h"
++
++namespace {
++
++constexpr int kIconSize = 16;
++constexpr int kHorizontalPadding = 8;
++constexpr int kVerticalPadding = 4;
++constexpr int kSidePadding = 6;
++constexpr int kGap = 2;
++constexpr int kNewTabButtonGap = 4;
++constexpr int kMinTabWidth = 44;
++constexpr int kMaxTabWidth = 200;
++constexpr int kRowHeight = 32;
++constexpr int kDefaultVerticalWidth = 220;
++
++}  // namespace
++
++GroupTabStripView::GroupTabStripView(BrowserView* browser_view)
++    : browser_view_(browser_view),
++      model_(browser_view->browser()->tab_strip_model()) {
++  GetViewAccessibility().SetRole(ax::mojom::Role::kTabList);
++  GetViewAccessibility().SetName(
++      l10n_util::GetStringUTF16(IDS_TAB_GROUP_HEADER_CXMENU_NEW_TAB_IN_GROUP));
++
++  viewport_ = AddChildView(std::make_unique<views::View>());
++
++  new_tab_button_ = AddChildView(views::CreateVectorImageButtonWithNativeTheme(
++      base::BindRepeating(
++          [](GroupTabStripView* self) {
++            chrome::ExecuteCommand(self->browser_view_->browser(),
++                                   IDC_WINDOW_NEW_TAB_IN_GROUP);
++          },
++          base::Unretained(this)),
++      kLeoPlusAddIcon, kIconSize));
++  const std::u16string new_tab_label =
++      l10n_util::GetStringUTF16(IDS_TAB_GROUP_HEADER_CXMENU_NEW_TAB_IN_GROUP);
++  new_tab_button_->SetTooltipText(new_tab_label);
++  new_tab_button_->GetViewAccessibility().SetName(new_tab_label);
++  views::InstallRoundRectHighlightPathGenerator(
++      new_tab_button_, gfx::Insets(), GroupTabButton::kCornerRadius);
++
++  PrefService* prefs = browser_view->browser()->profile()->GetPrefs();
++  auto on_change = base::BindRepeating(&GroupTabStripView::OnPrefChanged,
++                                       base::Unretained(this));
++  group_strip_enabled_.Init(brave_tabs::kGroupStripEnabled, prefs, on_change);
++  vertical_tabs_enabled_.Init(brave_tabs::kVerticalTabsEnabled, prefs,
++                              on_change);
++  vertical_tabs_on_right_.Init(brave_tabs::kVerticalTabsOnRight, prefs,
++                               on_change);
++  vertical_tabs_width_.Init(brave_tabs::kVerticalTabsExpandedWidth, prefs,
++                            on_change);
++  middle_click_close_enabled_.Init(brave_tabs::kMiddleClickCloseTabEnabled,
++                                   prefs);
++
++  model_->AddObserver(this);
++  Update();
++}
++
++GroupTabStripView::~GroupTabStripView() {
++  model_->RemoveObserver(this);
++}
++
++bool GroupTabStripView::IsHorizontal() const {
++  const auto* controller =
++      VerticalTabController::FromBrowser(browser_view_->browser());
++  return controller && controller->ShouldShowBraveVerticalTabs();
++}
++
++bool GroupTabStripView::IsOnRight() const {
++  return vertical_tabs_on_right_.GetValue();
++}
++
++bool GroupTabStripView::ShouldShow() const {
++  return group_strip_enabled_.GetValue() && group_.has_value() &&
++         !buttons_.empty();
++}
++
++void GroupTabStripView::ActivateTab(tabs::TabInterface* tab) {
++  const int index = model_->GetIndexOfTab(tab);
++  if (index != TabStripModel::kNoTab && index != model_->active_index()) {
++    model_->ActivateTabAt(
++        index, TabStripUserGestureDetails(
++                   TabStripUserGestureDetails::GestureType::kMouse));
++  }
++}
++
++void GroupTabStripView::CloseTab(tabs::TabInterface* tab) {
++  const int index = model_->GetIndexOfTab(tab);
++  if (index != TabStripModel::kNoTab) {
++    model_->CloseWebContentsAt(
++        index, TabCloseTypes::CLOSE_USER_GESTURE |
++                   TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
++  }
++}
++
++void GroupTabStripView::ShowContextMenuForTab(
++    tabs::TabInterface* tab,
++    const gfx::Point& point_in_screen,
++    ui::mojom::MenuSourceType source_type) {
++  const int index = model_->GetIndexOfTab(tab);
++  auto* region_view = views::AsViewClass<HorizontalTabStripRegionView>(
++      browser_view_->tab_strip_view());
++  if (index == TabStripModel::kNoTab || !region_view ||
++      !region_view->tab_strip()) {
++    return;
++  }
++  // The main strip still owns a (hidden) view for every tab, so reuse its
++  // full tab context menu.
++  TabStrip* tab_strip = region_view->tab_strip();
++  tab_strip->controller()->ShowContextMenuForTab(tab_strip->tab_at(index),
++                                                 point_in_screen, source_type);
++}
++
++bool GroupTabStripView::IsMiddleClickCloseEnabled() const {
++  return middle_click_close_enabled_.GetValue();
++}
++
++gfx::Size GroupTabStripView::CalculatePreferredSize(
++    const views::SizeBounds& available_size) const {
++  if (!ShouldShow()) {
++    return gfx::Size();
++  }
++  if (IsHorizontal()) {
++    return gfx::Size(0, kHorizontalHeight);
++  }
++  const int width = vertical_tabs_width_.GetValue();
++  return gfx::Size(width > 0 ? width : kDefaultVerticalWidth, 0);
++}
++
++int GroupTabStripView::GetTabExtent(int available) const {
++  if (!IsHorizontal()) {
++    return kRowHeight;
++  }
++  if (buttons_.empty()) {
++    return kMaxTabWidth;
++  }
++  const int count = static_cast<int>(buttons_.size());
++  const int per_tab = (available - kGap * (count - 1)) / count;
++  return std::clamp(per_tab, kMinTabWidth, kMaxTabWidth);
++}
++
++int GroupTabStripView::GetContentExtent(int tab_extent) const {
++  const int count = static_cast<int>(buttons_.size());
++  return count == 0 ? 0 : count * tab_extent + (count - 1) * kGap;
++}
++
++int GroupTabStripView::GetViewportExtent() const {
++  return IsHorizontal() ? viewport_->width() : viewport_->height();
++}
++
++void GroupTabStripView::Layout(PassKey) {
++  gfx::Rect content = GetLocalBounds();
++  const bool horizontal = IsHorizontal();
++  const int button_size = GroupTabButton::kHeight;
++
++  if (horizontal) {
++    content.Inset(gfx::Insets::VH(kVerticalPadding, kHorizontalPadding));
++    const int available =
++        std::max(0, content.width() - kNewTabButtonGap - button_size);
++    const int tab_extent = GetTabExtent(available);
++    const int content_extent = GetContentExtent(tab_extent);
++    const int viewport_width = std::min(available, content_extent);
++    viewport_->SetBounds(content.x(), content.y(), viewport_width,
++                         content.height());
++    scroll_offset_ =
++        std::clamp(scroll_offset_, 0, std::max(0, content_extent - available));
++    int x = -scroll_offset_;
++    for (auto& button : buttons_) {
++      button->SetHorizontal(true);
++      button->SetBounds(x, (content.height() - button_size) / 2, tab_extent,
++                        button_size);
++      x += tab_extent + kGap;
++    }
++    new_tab_button_->SetBounds(viewport_->bounds().right() + kNewTabButtonGap,
++                               content.y() +
++                                   (content.height() - button_size) / 2,
++                               button_size, button_size);
++    return;
++  }
++
++  content.Inset(gfx::Insets(kSidePadding));
++  const int available =
++      std::max(0, content.height() - kNewTabButtonGap - kRowHeight);
++  const int content_extent = GetContentExtent(kRowHeight);
++  const int viewport_height = std::min(available, content_extent);
++  viewport_->SetBounds(content.x(), content.y(), content.width(),
++                       viewport_height);
++  scroll_offset_ =
++      std::clamp(scroll_offset_, 0, std::max(0, content_extent - available));
++  int y = -scroll_offset_;
++  for (auto& button : buttons_) {
++    button->SetHorizontal(false);
++    button->SetBounds(0, y, content.width(), kRowHeight);
++    y += kRowHeight + kGap;
++  }
++  // The "+" button sits right after the last tab, like a new row.
++  new_tab_button_->SetBounds(
++      content.x() + kHorizontalPadding / 2,
++      viewport_->bounds().bottom() + kNewTabButtonGap +
++          (kRowHeight - button_size) / 2,
++      button_size, button_size);
++}
++
++bool GroupTabStripView::OnMouseWheel(const ui::MouseWheelEvent& event) {
++  const int delta = IsHorizontal() && event.x_offset() != 0
++                        ? event.x_offset()
++                        : event.y_offset();
++  const int before = scroll_offset_;
++  scroll_offset_ -= delta;
++  InvalidateLayout();
++  // Clamping happens in Layout(); report whether there was room to scroll.
++  const int max_offset =
++      std::max(0, GetContentExtent(GetTabExtent(GetViewportExtent())) -
++                      GetViewportExtent());
++  return std::clamp(scroll_offset_, 0, max_offset) != before;
++}
++
++void GroupTabStripView::OnPaintBackground(gfx::Canvas* canvas) {
++  if (const auto* color_provider = GetColorProvider()) {
++    canvas->DrawColor(color_provider->GetColor(kColorToolbar));
++  }
++}
++
++void GroupTabStripView::OnThemeChanged() {
++  views::View::OnThemeChanged();
++  UpdateGroupColor();
++  SchedulePaint();
++}
++
++void GroupTabStripView::OnTabStripModelChanged(
++    TabStripModel* tab_strip_model,
++    const TabStripModelChange& change,
++    const TabStripSelectionChange& selection) {
++  ScheduleUpdate();
++}
++
++void GroupTabStripView::OnTabWillBeRemoved(tabs::TabInterface* tab,
++                                           int index) {
++  // Drop the button right away so it never outlives its tab.
++  auto it = std::ranges::find(buttons_, tab, &GroupTabButton::tab);
++  if (it == buttons_.end()) {
++    return;
++  }
++  GroupTabButton* button = *it;
++  buttons_.erase(it);
++  viewport_->RemoveChildViewT(button);
++  InvalidateLayout();
++  ScheduleUpdate();
++}
++
++void GroupTabStripView::TabGroupedStateChanged(
++    TabStripModel* tab_strip_model,
++    std::optional<tab_groups::TabGroupId> old_group,
++    std::optional<tab_groups::TabGroupId> new_group,
++    tabs::TabInterface* tab,
++    int index) {
++  ScheduleUpdate();
++}
++
++void GroupTabStripView::OnTabGroupChanged(const TabGroupChange& change) {
++  ScheduleUpdate();
++}
++
++void GroupTabStripView::ScheduleUpdate() {
++  if (update_scheduled_) {
++    return;
++  }
++  update_scheduled_ = true;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&GroupTabStripView::Update,
++                                weak_factory_.GetWeakPtr()));
++}
++
++void GroupTabStripView::Update() {
++  update_scheduled_ = false;
++  const bool was_shown = ShouldShow();
++  const auto old_group = group_;
++
++  const int active_index = model_->active_index();
++  group_ = active_index == TabStripModel::kNoTab
++               ? std::nullopt
++               : model_->GetTabGroupForTab(active_index);
++  if (!group_strip_enabled_.GetValue()) {
++    group_.reset();
++  }
++
++  // Collect the group's tabs in model order. Scanning every index avoids
++  // relying on the group being contiguous.
++  std::vector<tabs::TabInterface*> tabs;
++  if (group_) {
++    for (int i = 0; i < model_->count(); ++i) {
++      if (model_->GetTabGroupForTab(i) == group_) {
++        tabs.push_back(model_->GetTabAtIndex(i));
++      }
++    }
++  }
++
++  const bool same_tabs = std::ranges::equal(
++      tabs, buttons_, {}, {},
++      [](const raw_ptr<GroupTabButton>& b) { return b->tab(); });
++  if (!same_tabs) {
++    std::vector<raw_ptr<GroupTabButton>> new_buttons;
++    for (auto* tab : tabs) {
++      auto it = std::ranges::find(buttons_, tab, &GroupTabButton::tab);
++      if (it != buttons_.end()) {
++        new_buttons.push_back(*it);
++        buttons_.erase(it);
++      } else {
++        new_buttons.push_back(viewport_->AddChildView(
++            std::make_unique<GroupTabButton>(this, tab)));
++      }
++    }
++    for (auto& stale : buttons_) {
++      viewport_->RemoveChildViewT(stale.get());
++    }
++    buttons_ = std::move(new_buttons);
++    // Keep focus order equal to visual order.
++    for (size_t i = 0; i < buttons_.size(); ++i) {
++      viewport_->ReorderChildView(buttons_[i], i);
++    }
++  }
++
++  tabs::TabInterface* active_tab =
++      active_index == TabStripModel::kNoTab
++          ? nullptr
++          : model_->GetTabAtIndex(active_index);
++  for (auto& button : buttons_) {
++    button->SetActive(button->tab() == active_tab);
++  }
++
++  if (group_ != old_group) {
++    scroll_offset_ = 0;
++  }
++  UpdateGroupColor();
++
++  // Shows and hides instantly: tab switches are frequent, so no motion.
++  SetVisible(ShouldShow());
++  if (was_shown != ShouldShow()) {
++    PreferredSizeChanged();
++  }
++  InvalidateLayout();
++  ScrollActiveTabIntoView();
++}
++
++void GroupTabStripView::UpdateGroupColor() {
++  if (!group_ || !GetColorProvider() || !model_->group_model() ||
++      !model_->group_model()->ContainsTabGroup(*group_)) {
++    return;
++  }
++  auto* region_view = views::AsViewClass<HorizontalTabStripRegionView>(
++      browser_view_->tab_strip_view());
++  if (!region_view || !region_view->tab_strip()) {
++    return;
++  }
++  const SkColor color = region_view->tab_strip()->GetPaintedGroupColor(
++      model_->group_model()->GetTabGroup(*group_)->visual_data()->color());
++  for (auto& button : buttons_) {
++    button->SetGroupColor(color);
++  }
++}
++
++void GroupTabStripView::OnPrefChanged() {
++  // Orientation, side or width may have changed.
++  Update();
++  PreferredSizeChanged();
++}
++
++void GroupTabStripView::ScrollActiveTabIntoView() {
++  const auto it = std::ranges::find_if(
++      buttons_, [](const auto& button) { return button->active(); });
++  if (it == buttons_.end()) {
++    return;
++  }
++  const int viewport_extent = GetViewportExtent();
++  if (viewport_extent <= 0) {
++    return;
++  }
++  const int index = static_cast<int>(std::distance(buttons_.begin(), it));
++  const int tab_extent = GetTabExtent(viewport_extent);
++  const int start = index * (tab_extent + kGap);
++  const int end = start + tab_extent;
++  if (start < scroll_offset_) {
++    scroll_offset_ = start;
++  } else if (end > scroll_offset_ + viewport_extent) {
++    scroll_offset_ = end - viewport_extent;
++  }
++}
++
++BEGIN_METADATA(GroupTabStripView)
++END_METADATA
+diff --git a/browser/ui/views/tabs/group_strip/group_tab_strip_view.h b/browser/ui/views/tabs/group_strip/group_tab_strip_view.h
+new file mode 100644
+index 00000000000..9e1d23f677c
+--- /dev/null
++++ b/browser/ui/views/tabs/group_strip/group_tab_strip_view.h
+@@ -0,0 +1,120 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_STRIP_VIEW_H_
++#define BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_STRIP_VIEW_H_
++
++#include <optional>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "components/prefs/pref_member.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/view.h"
++
++class BrowserView;
++class GroupTabButton;
++class TabStripModel;
++
++namespace tabs {
++class TabInterface;
++}  // namespace tabs
++
++namespace views {
++class ImageButton;
++}  // namespace views
++
++// Braver: shows the tabs of the active tab's group. It runs on the axis
++// opposite to the main tab strip: horizontal above the page when the main
++// strip is vertical, and vertical beside the page when the main strip is
++// horizontal. It has no size while the active tab is not in a group.
++class GroupTabStripView : public views::View, public TabStripModelObserver {
++  METADATA_HEADER(GroupTabStripView, views::View)
++
++ public:
++  static constexpr int kHorizontalHeight = 36;
++
++  explicit GroupTabStripView(BrowserView* browser_view);
++  GroupTabStripView(const GroupTabStripView&) = delete;
++  GroupTabStripView& operator=(const GroupTabStripView&) = delete;
++  ~GroupTabStripView() override;
++
++  // True when the strip runs horizontally, i.e. the main strip is vertical.
++  bool IsHorizontal() const;
++  // True when the vertical strip sits on the right of the page.
++  bool IsOnRight() const;
++  // Whether the strip currently takes space in the window.
++  bool ShouldShow() const;
++
++  // Called by GroupTabButton.
++  void ActivateTab(tabs::TabInterface* tab);
++  void CloseTab(tabs::TabInterface* tab);
++  void ShowContextMenuForTab(tabs::TabInterface* tab,
++                             const gfx::Point& point_in_screen,
++                             ui::mojom::MenuSourceType source_type);
++  bool IsMiddleClickCloseEnabled() const;
++
++  // views::View:
++  gfx::Size CalculatePreferredSize(
++      const views::SizeBounds& available_size) const override;
++  void Layout(PassKey) override;
++  bool OnMouseWheel(const ui::MouseWheelEvent& event) override;
++  void OnPaintBackground(gfx::Canvas* canvas) override;
++  void OnThemeChanged() override;
++
++  // TabStripModelObserver:
++  void OnTabStripModelChanged(
++      TabStripModel* tab_strip_model,
++      const TabStripModelChange& change,
++      const TabStripSelectionChange& selection) override;
++  void OnTabWillBeRemoved(tabs::TabInterface* tab, int index) override;
++  void TabGroupedStateChanged(TabStripModel* tab_strip_model,
++                              std::optional<tab_groups::TabGroupId> old_group,
++                              std::optional<tab_groups::TabGroupId> new_group,
++                              tabs::TabInterface* tab,
++                              int index) override;
++  void OnTabGroupChanged(const TabGroupChange& change) override;
++
++  const std::vector<raw_ptr<GroupTabButton>>& buttons_for_testing() const {
++    return buttons_;
++  }
++
++ private:
++  // Rebuilds buttons after the model settles. Model observers can be called
++  // while groups are briefly non-contiguous, so the work is posted.
++  void ScheduleUpdate();
++  void Update();
++  void UpdateGroupColor();
++  void OnPrefChanged();
++  void ScrollActiveTabIntoView();
++  int GetTabExtent(int available) const;
++  int GetContentExtent(int tab_extent) const;
++  int GetViewportExtent() const;
++
++  raw_ptr<BrowserView> browser_view_;
++  raw_ptr<TabStripModel> model_;
++  std::optional<tab_groups::TabGroupId> group_;
++
++  // Clips the tab buttons when they overflow; the strip scrolls with the
++  // mouse wheel.
++  raw_ptr<views::View> viewport_ = nullptr;
++  std::vector<raw_ptr<GroupTabButton>> buttons_;
++  raw_ptr<views::ImageButton> new_tab_button_ = nullptr;
++  int scroll_offset_ = 0;
++  bool update_scheduled_ = false;
++
++  BooleanPrefMember group_strip_enabled_;
++  BooleanPrefMember vertical_tabs_enabled_;
++  BooleanPrefMember vertical_tabs_on_right_;
++  BooleanPrefMember middle_click_close_enabled_;
++  IntegerPrefMember vertical_tabs_width_;
++
++  base::WeakPtrFactory<GroupTabStripView> weak_factory_{this};
++};
++
++#endif  // BRAVE_BROWSER_UI_VIEWS_TABS_GROUP_STRIP_GROUP_TAB_STRIP_VIEW_H_
+diff --git a/chromium_src/chrome/browser/ui/views/frame/layout/browser_view_layout.h b/chromium_src/chrome/browser/ui/views/frame/layout/browser_view_layout.h
+index c3a8bef27c1..dd0e412e237 100644
+--- a/chromium_src/chrome/browser/ui/views/frame/layout/browser_view_layout.h
++++ b/chromium_src/chrome/browser/ui/views/frame/layout/browser_view_layout.h
+@@ -21,6 +21,7 @@ class SidebarContainerView;
+ #define top_container_separator                           \
+   top_container_separator;                                \
+   raw_ptr<views::View> vertical_tab_strip_host = nullptr; \
++  raw_ptr<views::View> group_tab_strip = nullptr;         \
+   raw_ptr<views::View> focus_mode_title_bar = nullptr;    \
+   raw_ptr<SidebarContainerView> sidebar_container
+ 
+@@ -29,6 +30,9 @@ class SidebarContainerView;
+   set_vertical_tab_strip_host(views::View* vertical_tab_strip_host) {   \
+     views_.vertical_tab_strip_host = vertical_tab_strip_host;           \
+   }                                                                     \
++  void set_group_tab_strip(views::View* group_tab_strip) {              \
++    views_.group_tab_strip = group_tab_strip;                           \
++  }                                                                     \
+   void set_focus_mode_title_bar(views::View* focus_mode_title_bar) {    \
+     views_.focus_mode_title_bar = focus_mode_title_bar;                 \
+   }                                                                     \
+diff --git a/chromium_src/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc b/chromium_src/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+new file mode 100644
+index 00000000000..411fc88acfb
+--- /dev/null
++++ b/chromium_src/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+@@ -0,0 +1,31 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.h"
++
++#include <memory>
++
++#include "ui/gfx/geometry/insets.h"
++#include "ui/views/view.h"
++
++// Implemented in brave/browser/ui/views/tabs/braver_group_default_url_field.cc.
++namespace braver {
++std::unique_ptr<views::View> CreateGroupDefaultUrlField(
++    BrowserWindowInterface* browser,
++    const tab_groups::TabGroupId& group,
++    const gfx::Insets& control_insets);
++}  // namespace braver
++
++// Adds the "Default URL" field under the group title. Ephemeral groups are
++// skipped since they may be discarded when the bubble closes.
++#define BRAVER_ADD_GROUP_DEFAULT_URL_FIELD           \
++  if (!IsEphemeralTabGroup()) {                      \
++    AddChildView(braver::CreateGroupDefaultUrlField( \
++        browser_, group_, GetControlInsets()));      \
++  }
++
++#include <chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc>
++
++#undef BRAVER_ADD_GROUP_DEFAULT_URL_FIELD
+diff --git a/patches/chrome-browser-ui-views-tabs-groups-tab_group_editor_bubble_view.cc.patch b/patches/chrome-browser-ui-views-tabs-groups-tab_group_editor_bubble_view.cc.patch
+index e8c13d5c5d6..436718148db 100644
+--- a/patches/chrome-browser-ui-views-tabs-groups-tab_group_editor_bubble_view.cc.patch
++++ b/patches/chrome-browser-ui-views-tabs-groups-tab_group_editor_bubble_view.cc.patch
+@@ -1,5 +1,5 @@
+ diff --git a/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc b/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+-index 244a1b4b9ce54320af21fbdd0cfc8434de735b18..2b5c668af55aa115d23536604082fd0eac1b8583 100644
++index 244a1b4b9ce54320af21fbdd0cfc8434de735b18..f3592a209993f71761612fbce670edee4d5333c6 100644
+ --- a/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+ +++ b/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+ @@ -141,7 +141,7 @@ constexpr int kSeparatorPadding = 8;
+@@ -11,3 +11,11 @@ index 244a1b4b9ce54320af21fbdd0cfc8434de735b18..2b5c668af55aa115d23536604082fd0e
+  
+  int GetHorizontalSpacing() {
+    return ChromeLayoutProvider::Get()->GetDistanceMetric(
++@@ -635,6 +635,7 @@ void TabGroupEditorBubbleView::RebuildMenuContents() {
++ 
++   title_field_ = AddChildView(title_field ? std::move(title_field)
++                                           : BuildTitleField(title_at_opening_));
+++  BRAVER_ADD_GROUP_DEFAULT_URL_FIELD
++   color_selector_ = AddChildView(BuildColorPicker());
++   if (IsEphemeralTabGroup()) {
++     AddChildView(BuildEphemeralGroupButtons());

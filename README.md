@@ -1,7 +1,7 @@
 # Braver
 
-A Linux build of Brave (brave-core `v1.98.63`, Chromium 156) with a different
-tab layout:
+A build of Brave (brave-core `v1.98.63`, Chromium 156) for Linux and macOS
+with a different tab layout:
 
 - **Vertical tabs by default.**
 - **Groups as single rows.** The main tab strip shows each tab group as one
@@ -34,17 +34,19 @@ strip" to get Brave's normal inline groups back.
 
 | Path | What |
 | --- | --- |
+| `brave-core-patches/` | All code changes, as patches to brave-core `v1.98.63` |
 | `Containerfile` | Ubuntu 24.04 build environment (Node 24, pnpm 11) |
-| `scripts/` | Build helpers; they run commands in the `braver-build` container |
+| `scripts/` | Build helpers; on Linux they run commands in the `braver-build` container |
 | `src/` | Chromium checkout (not tracked here) |
-| `src/brave/` | brave-core, branch `braver` (its own git repo, holds all code changes) |
+| `src/brave/` | brave-core, branch `braver` = the tag plus the patches (its own git repo) |
 
 ## Build
 
-Needs `podman`, about 120 GB of disk and several hours for the first build.
+On Linux it needs `podman`, about 120 GB of disk and several hours for the
+first build. For macOS, see [Build on macOS](#build-on-macos).
 
 ```bash
-scripts/init.sh             # first time: clone, download Chromium, install deps
+scripts/init.sh             # first time: clone, apply patches, download Chromium, install deps
 scripts/sync.sh             # later re-syncs (avoids a stalled Chromium fetch)
 scripts/build.sh            # Component build into src/out/Component
 scripts/build.sh Release    # Release build into src/out/Release (slow link)
@@ -59,6 +61,25 @@ ends with a slow ThinLTO link. To try a change sooner, build and run the
 Component build. `BRAVER_JOBS` (default 4) and `BRAVER_LINK_JOBS` (default 4)
 set how many compile and link jobs run at once; raise them only with memory
 to spare.
+
+### Build on macOS
+
+A Mac build runs on the host, not in a container. It needs:
+
+- Xcode with the macOS SDK that Chromium 156 requires, selected with
+  `xcode-select`
+- Python 3, Node 24 and pnpm 11 (`npm install -g pnpm@11`)
+- about 120 GB of free disk space and several hours
+
+Then use the same scripts: `scripts/init.sh`, `scripts/build.sh Release`,
+`scripts/run.sh`. The build is unsigned, which is fine for running it
+locally. On macOS:
+
+- The global group shortcuts are not available. They need KDE Plasma.
+- `Alt+Shift+N` is not bound; `Cmd+T` inside a group opens the new tab in
+  the group.
+- The profile lives in `~/Library/Application Support/BraveSoftware/`
+  (`Brave-Browser-Development` by default).
 
 ## Run
 
@@ -168,8 +189,33 @@ in the panel from the panel; `remove` only finds the script's own launchers.
 
 ## Where the changes are
 
-All code changes are commits on the `braver` branch of `src/brave`:
+All code changes are commits on the `braver` branch of `src/brave`
+(brave-core), which is its own git repo and not part of this one:
 
 ```bash
 git -C src/brave log --oneline v1.98.63..braver
 ```
+
+This repo carries those commits as patches in `brave-core-patches/`.
+`scripts/init.sh` clones brave-core at `v1.98.63` and applies them, so a new
+machine gets the same branch. Changes to Chromium itself are also in there:
+brave-core keeps them as `.patch` files under `src/brave/patches/`, and
+Brave's sync applies them.
+
+After committing a change in `src/brave`, export it, then commit here:
+
+```bash
+scripts/patches.sh export          # rewrite brave-core-patches/ from the branch
+git add brave-core-patches && git commit
+```
+
+To update an existing checkout to the patches in this repo (for example after
+pulling on another machine):
+
+```bash
+scripts/patches.sh apply --force   # replaces the local braver branch
+scripts/sync.sh                    # reapply Chromium patches
+```
+
+`--force` throws away commits on the local `braver` branch that are not in
+the patches, so export them first.
