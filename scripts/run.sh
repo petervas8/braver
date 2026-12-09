@@ -65,4 +65,8 @@ export BRAVER_LAUNCHER="$BRAVER_ROOT/scripts/run.sh"
 
 # Official builds choose the profile from the install's channel at runtime and
 # would share the installed Brave's profile, so always pass it explicitly.
-exec "$binary" --user-data-dir="$profile" "$@"
+args=(--user-data-dir="$profile")
+# Window class (the app id on Wayland) "braver" matches the app-menu launcher
+# from scripts/desktop.sh, so the taskbar does not group Braver with Brave.
+braver_is_mac || args+=(--class=braver)
+exec "$binary" "${args[@]}" "$@"

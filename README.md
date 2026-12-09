@@ -89,6 +89,19 @@ scripts/run.sh debug              # Component build, separate profile
 scripts/run.sh --braver-group=Mail    # extra arguments go to the browser
 ```
 
+On Linux, `scripts/build.sh` also adds **Braver** to the application menu
+(KDE Plasma, GNOME and other desktops), so you can start it from there or pin
+it to the taskbar. The launcher runs `scripts/run.sh`; right-click it for a
+new window, a private window or the debug build. Braver's windows show under
+this launcher in the taskbar, not under Brave. Manage it by hand with:
+
+```bash
+scripts/desktop.sh install   # write the launcher and its icon
+scripts/desktop.sh remove    # delete them
+```
+
+Set `BRAVER_NO_LAUNCHER=1` to keep `scripts/build.sh` from installing it.
+
 Close Braver before starting a newly built binary. While it runs, a new
 `scripts/run.sh` only opens a window in the running browser.
 
