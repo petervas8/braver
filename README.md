@@ -68,7 +68,8 @@ A Mac build runs on the host, not in a container. It needs:
 
 - Xcode with the macOS SDK that Chromium 156 requires, selected with
   `xcode-select`
-- Python 3, Node 24 and pnpm 11 (`npm install -g pnpm@11`)
+- Python 3 (the scripts download Node 24 and pnpm 11 into `.home/tools`
+  on first use, whatever Node the Mac has)
 - about 120 GB of free disk space and several hours
 
 Then use the same scripts: `scripts/init.sh`, `scripts/build.sh Release`,
@@ -80,6 +81,21 @@ locally. On macOS:
   the group.
 - The profile lives in `~/Library/Application Support/BraveSoftware/`
   (`Brave-Browser-Development` by default).
+- `BRAVER_JOBS` defaults to 6, since nothing caps the build's memory.
+
+The checkout must be on APFS: Chromium needs symlinks. If the only drive
+with room is exFAT, build inside a sparse disk image on it:
+
+```bash
+hdiutil create -type SPARSEBUNDLE -fs APFS -size 300g \
+  -volname braver /Volumes/<drive>/braver.sparsebundle
+hdiutil attach /Volumes/<drive>/braver.sparsebundle   # mounts /Volumes/braver
+mdutil -i off /Volumes/braver                          # no Spotlight indexing
+git clone https://github.com/petervas8/braver.git /Volumes/braver/braver
+```
+
+The image grows as needed but never shrinks on its own; run `hdiutil compact`
+on it after deleting build output. Eject it before unplugging the drive.
 
 ## Run
 

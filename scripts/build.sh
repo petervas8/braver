@@ -7,7 +7,13 @@ set -euo pipefail
 source "$(dirname "$0")/env.sh"
 config="${1:-Component}"
 shift || true
-jobs="${BRAVER_JOBS:-4}"
+# A Mac has no container memory cap, so the default leaves room for the
+# desktop: 6 jobs fit in 24 GB.
+if braver_is_mac; then
+  jobs="${BRAVER_JOBS:-6}"
+else
+  jobs="${BRAVER_JOBS:-4}"
+fi
 extra=()
 if [[ "$config" == "Release" ]]; then
   # Official builds require Brave's private service keys. Braver has none, so
