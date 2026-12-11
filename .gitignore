@@ -7,3 +7,4 @@
 /.gcs_entries
 /.cipd/
 /_bad_scm/
+/.brave_latest_successful_sync.json
