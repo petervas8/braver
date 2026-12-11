@@ -16,6 +16,11 @@ case "${1:-}" in
   Release|Component|Static|Debug) config="$1"; shift ;;
 esac
 out="$BRAVER_ROOT/src/out/$config"
+# Brave names the output folder after the architecture when it is not x64,
+# e.g. out/Release_arm64 on Apple silicon.
+if [[ ! -d "$out" && -d "${out}_arm64" ]]; then
+  out="${out}_arm64"
+fi
 if braver_is_mac; then
   # "Brave Browser.app" (Release) or "Brave Browser Development.app".
   binary=""

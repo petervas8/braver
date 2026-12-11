@@ -68,6 +68,8 @@ A Mac build runs on the host, not in a container. It needs:
 
 - Xcode with the macOS SDK that Chromium 156 requires, selected with
   `xcode-select`
+- Xcode's Metal toolchain, a separate download in recent Xcode versions:
+  `xcodebuild -downloadComponent MetalToolchain`
 - Python 3 (the scripts download Node 24 and pnpm 11 into `.home/tools`
   on first use, whatever Node the Mac has)
 - about 120 GB of free disk space and several hours
