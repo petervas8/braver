@@ -16,9 +16,10 @@ with a different tab layout:
 - **Last-used order in a group: `Alt+Shift+Right` / `Alt+Shift+Left`.** Steps
   through the active group's tabs from most to least recently used, like
   Alt+Tab for one group.
-- **Numbered tabs.** `Alt+1..8` pick tabs in the group strip and `Alt+9` its
-  last tab. With the group strip on, `Ctrl+1..9` count each group in the main
-  strip as one row.
+- **Numbered tabs.** In the active group's strip, `Ctrl+1..8` on macOS
+  (`Alt+1..8` on Linux) select tabs by position. Use `Ctrl+9` on macOS
+  (`Alt+9` on Linux) for the last tab. `Cmd+1..9` on macOS and `Ctrl+1..9`
+  on Linux stay on the main strip, counting each group as one row.
 - **Global group shortcuts.** A key that works from any app and opens a tab
   group: it focuses the group with that title, else reopens a saved group of
   that name, else creates it at its default URL, starting the browser first

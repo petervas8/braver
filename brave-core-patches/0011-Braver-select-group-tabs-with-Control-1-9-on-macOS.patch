@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: emp64 <emp64@protonmail.com>
+Date: Sat, 12 Dec 2026 16:59:02 +0100
+Subject: [PATCH] =?UTF-8?q?Braver:=20select=20group=20tabs=20with=20Contro?=
+ =?UTF-8?q?l+1=E2=80=939=20on=20macOS?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../commands/default_accelerators_unittest.cc | 16 ++++++++++++++
+ .../global_keyboard_shortcuts_mac.mm.yaml     | 22 +++++++++++++++++--
+ 2 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/browser/ui/commands/default_accelerators_unittest.cc b/browser/ui/commands/default_accelerators_unittest.cc
+index a8d6abacbaa..d086e5e4131 100644
+--- a/browser/ui/commands/default_accelerators_unittest.cc
++++ b/browser/ui/commands/default_accelerators_unittest.cc
+@@ -13,7 +13,9 @@
+ #include "ui/base/accelerators/accelerator.h"
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "brave/app/brave_command_ids.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "ui/events/event_constants.h"
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ namespace commands {
+@@ -29,6 +31,20 @@ TEST(DefaultAcceleratorsUnitTest, IncludesAcceleratorTable) {
+ }
+ 
+ #if BUILDFLAG(IS_MAC)
++TEST(DefaultAcceleratorsUnitTest, ControlNumbersSelectGroupTabs) {
++  DefaultAccelerators defaults = GetDefaultAccelerators();
++  for (int index = 0; index < 9; ++index) {
++    const int command = index == 8 ? IDC_BRAVER_SELECT_LAST_GROUP_TAB
++                                   : IDC_BRAVER_SELECT_GROUP_TAB_0 + index;
++    for (auto first : {ui::VKEY_1, ui::VKEY_NUMPAD1}) {
++      const auto key = static_cast<ui::KeyboardCode>(first + index);
++      EXPECT_TRUE(std::ranges::contains(defaults.accelerators[command],
++                                        ui::Accelerator(key, ui::EF_CONTROL_DOWN)))
++          << "Missing Control shortcut for key " << key;
++    }
++  }
++}
++
+ TEST(DefaultAcceleratorsUnitTest, MenuDispatchedAcceleratorsAreDefaults) {
+   DefaultAccelerators defaults = GetDefaultAccelerators();
+   // Every menu dispatched accelerator must also be a default accelerator of
+diff --git a/rewrite/chrome/browser/global_keyboard_shortcuts_mac.mm.yaml b/rewrite/chrome/browser/global_keyboard_shortcuts_mac.mm.yaml
+index 1cf8a78d0e0..e3a40b7e0f6 100644
+--- a/rewrite/chrome/browser/global_keyboard_shortcuts_mac.mm.yaml
++++ b/rewrite/chrome/browser/global_keyboard_shortcuts_mac.mm.yaml
+@@ -5,7 +5,7 @@
+ 
+ substitutions:
+   - description: |
+-      Append the `IDC_NEW_OFFTHERECORD_WINDOW_TOR` (Cmd+Shift+N) shortcut to the
++      Append the Tor window and numbered group-tab shortcuts to the
+       end of the `keys({ ... })` initializer list in
+       `GetShortcutsNotPresentInMainMenu`.
+     regex:
+@@ -13,7 +13,25 @@ substitutions:
+       re_flags: [DOTALL]
+       replace: |-
+         \1
+-              {true,  false, false, true,  kVK_ANSI_N,            IDC_NEW_OFFTHERECORD_WINDOW_TOR},\2
++              {true,  false, false, true,  kVK_ANSI_N,            IDC_NEW_OFFTHERECORD_WINDOW_TOR},
++              {false, false, true,  false, kVK_ANSI_1,            IDC_BRAVER_SELECT_GROUP_TAB_0},
++              {false, false, true,  false, kVK_ANSI_Keypad1,      IDC_BRAVER_SELECT_GROUP_TAB_0},
++              {false, false, true,  false, kVK_ANSI_2,            IDC_BRAVER_SELECT_GROUP_TAB_1},
++              {false, false, true,  false, kVK_ANSI_Keypad2,      IDC_BRAVER_SELECT_GROUP_TAB_1},
++              {false, false, true,  false, kVK_ANSI_3,            IDC_BRAVER_SELECT_GROUP_TAB_2},
++              {false, false, true,  false, kVK_ANSI_Keypad3,      IDC_BRAVER_SELECT_GROUP_TAB_2},
++              {false, false, true,  false, kVK_ANSI_4,            IDC_BRAVER_SELECT_GROUP_TAB_3},
++              {false, false, true,  false, kVK_ANSI_Keypad4,      IDC_BRAVER_SELECT_GROUP_TAB_3},
++              {false, false, true,  false, kVK_ANSI_5,            IDC_BRAVER_SELECT_GROUP_TAB_4},
++              {false, false, true,  false, kVK_ANSI_Keypad5,      IDC_BRAVER_SELECT_GROUP_TAB_4},
++              {false, false, true,  false, kVK_ANSI_6,            IDC_BRAVER_SELECT_GROUP_TAB_5},
++              {false, false, true,  false, kVK_ANSI_Keypad6,      IDC_BRAVER_SELECT_GROUP_TAB_5},
++              {false, false, true,  false, kVK_ANSI_7,            IDC_BRAVER_SELECT_GROUP_TAB_6},
++              {false, false, true,  false, kVK_ANSI_Keypad7,      IDC_BRAVER_SELECT_GROUP_TAB_6},
++              {false, false, true,  false, kVK_ANSI_8,            IDC_BRAVER_SELECT_GROUP_TAB_7},
++              {false, false, true,  false, kVK_ANSI_Keypad8,      IDC_BRAVER_SELECT_GROUP_TAB_7},
++              {false, false, true,  false, kVK_ANSI_9,            IDC_BRAVER_SELECT_LAST_GROUP_TAB},
++              {false, false, true,  false, kVK_ANSI_Keypad9,      IDC_BRAVER_SELECT_LAST_GROUP_TAB},\2
+ 
+   - description: |
+       Suppress static-table shortcuts managed by commands::AcceleratorService.
