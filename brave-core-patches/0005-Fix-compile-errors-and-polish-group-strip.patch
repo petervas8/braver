@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "peter.vas" <peter.vas@eset.sk>
 Date: Thu, 19 Nov 2026 18:00:32 +0100
-Subject: [PATCH 05/10] Fix compile errors and polish group strip
+Subject: [PATCH 05/12] Fix compile errors and polish group strip
 
 Refresh group tabs on window activation changes, give the strip its own
 accessible name, and fix includes and BrowserWindowInterface accessors.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "peter.vas" <peter.vas@eset.sk>
 Date: Thu, 19 Nov 2026 12:54:22 +0100
-Subject: [PATCH 04/10] Braver: browser tests for the group strip; clang-format
+Subject: [PATCH 04/12] Braver: browser tests for the group strip; clang-format
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---

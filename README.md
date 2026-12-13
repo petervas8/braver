@@ -22,9 +22,10 @@ with a different tab layout:
   on Linux stay on the main strip, counting each group as one row.
 - **Global group shortcuts.** A key that works from any app and opens a tab
   group: it focuses the group with that title, else reopens a saved group of
-  that name, else creates it at its default URL, starting the browser first
-  if needed. Set it in the group panel or with `scripts/group-shortcut.sh`
-  (KDE Plasma only, see below). The same works from a shell:
+  that name, else creates it at its default URL. Set it in the group panel.
+  On KDE Plasma the key also starts the browser if needed, and
+  `scripts/group-shortcut.sh` sets keys from a shell; on macOS the key works
+  while Braver runs (see below). The same works from a shell:
   `scripts/run.sh --braver-group=<title>`.
 
 Switch axes with the "Use vertical tabs" toggle or its command. Turn the group
@@ -79,7 +80,8 @@ Then use the same scripts: `scripts/init.sh`, `scripts/build.sh Release`,
 `scripts/run.sh`. The build is unsigned, which is fine for running it
 locally. On macOS:
 
-- The global group shortcuts are not available. They need KDE Plasma.
+- The global group shortcuts work only while Braver runs; see
+  [Global group shortcuts (macOS)](#global-group-shortcuts-macos).
 - `Alt+Shift+N` is not bound; `Cmd+T` inside a group opens the new tab in
   the group.
 - The profile lives in `~/Library/Application Support/BraveSoftware/`
@@ -180,17 +182,40 @@ Braver adds two fields:
 - **Default URL for new tabs.** Tabs opened with `Alt+Shift+N` or `Ctrl+T`
   inside the group start here. Leave it empty to use the URL of the group's
   first tab.
-- **Global shortcut** (Linux, KDE Plasma). Click the field and press a key
-  combination, such as `Meta+N`. It needs at least one of Ctrl, Alt, Shift or
-  Meta. The key then opens this group from any app (see below).
+- **Global shortcut** (KDE Plasma and macOS). Click the field and press a
+  key combination, such as `Meta+N` (`⌃⌥N` on macOS). It needs at least one
+  of Ctrl, Alt, Shift or Meta (Control, Option, Shift or Command on macOS).
+  The key then opens this group from any app (see below).
   - `Backspace` or `Delete` removes the shortcut.
   - `Tab` moves to the next field; `Escape` or `Enter` closes the panel.
   - If another app already uses the key, the field says which one; nothing
-    changes.
+    changes. macOS does not say which app, and it cannot see keys reserved
+    in System Settings → Keyboard → Keyboard Shortcuts (Spotlight's `⌘Space`,
+    for example): those keep going to macOS.
   - The shortcut belongs to the group's title in this profile. Renaming the
     group shows the shortcut of the new title, if any; the old title keeps
     its key, so remove the shortcut before renaming to free it. A group
     without a title cannot have one.
+
+## Global group shortcuts (macOS)
+
+Braver registers the keys set in the group panel with macOS itself, for every
+loaded profile, using Chromium's global shortcut support (the one extension
+commands with `"global": true` use). So:
+
+- A key works while Braver runs, also with all windows closed, since Braver
+  keeps running until `⌘Q`. It does not start Braver; add Braver to System
+  Settings → General → Login Items to keep it running.
+- A profile's keys work once the profile is loaded, which happens when one of
+  its windows opens.
+- A key opens its group in the profile it was set in. If two profiles set the
+  same key, the first one loaded gets it.
+- Letter keys follow the keyboard layout: `⌃⌥Z` stays on the Z key in a
+  QWERTZ layout.
+- Keys pressed while the shortcut field is focused go to the field, even
+  ones that already open another group.
+
+`scripts/group-shortcut.sh` is KDE only.
 
 ## Global group shortcuts (KDE Plasma)
 

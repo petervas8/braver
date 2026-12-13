@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "peter.vas" <peter.vas@eset.sk>
 Date: Wed, 2 Dec 2026 13:39:26 +0100
-Subject: [PATCH 09/10] Braver: group tab cycling, numbered group tabs,
+Subject: [PATCH 09/12] Braver: group tab cycling, numbered group tabs,
  --braver-group launcher
 
 - Alt+Shift+Right/Left walk the active group's tabs in last-used order,

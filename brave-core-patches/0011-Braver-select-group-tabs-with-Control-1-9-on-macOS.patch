@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: emp64 <emp64@protonmail.com>
 Date: Sat, 12 Dec 2026 16:59:02 +0100
-Subject: [PATCH] =?UTF-8?q?Braver:=20select=20group=20tabs=20with=20Contro?=
- =?UTF-8?q?l+1=E2=80=939=20on=20macOS?=
+Subject: [PATCH 11/12] =?UTF-8?q?Braver:=20select=20group=20tabs=20with=20?=
+ =?UTF-8?q?Control+1=E2=80=939=20on=20macOS?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

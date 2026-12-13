@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "peter.vas" <peter.vas@eset.sk>
 Date: Thu, 19 Nov 2026 12:25:44 +0100
-Subject: [PATCH 02/10] Braver: settings switch for the group strip
+Subject: [PATCH 02/12] Braver: settings switch for the group strip
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---

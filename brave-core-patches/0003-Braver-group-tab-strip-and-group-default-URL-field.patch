@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "peter.vas" <peter.vas@eset.sk>
 Date: Thu, 19 Nov 2026 12:32:22 +0100
-Subject: [PATCH 03/10] Braver: group tab strip and group default URL field
+Subject: [PATCH 03/12] Braver: group tab strip and group default URL field
 
 - GroupTabStripView shows the active group's tabs on the axis opposite the
   main strip: above the page when tabs are vertical, beside it otherwise.

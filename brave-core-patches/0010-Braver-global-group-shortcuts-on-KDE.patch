@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "peter.vas" <peter.vas@eset.sk>
 Date: Wed, 9 Dec 2026 10:41:08 +0100
-Subject: [PATCH 10/10] Braver: global group shortcuts on KDE
+Subject: [PATCH 10/12] Braver: global group shortcuts on KDE
 
 A group panel field records a key; a KDE launcher bound to it opens the
 group via --braver-group.

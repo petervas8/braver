@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "peter.vas" <peter.vas@eset.sk>
 Date: Fri, 20 Nov 2026 12:50:49 +0100
-Subject: [PATCH 08/10] Make ThinLTO link threads configurable
+Subject: [PATCH 08/12] Make ThinLTO link threads configurable
 
 Linking with all 24 threads can exceed a 32 GB machine's memory.
 

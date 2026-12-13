@@ -1,0 +1,1614 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: emp64 <emp64@protonmail.com>
+Date: Sun, 13 Dec 2026 19:31:10 +0100
+Subject: [PATCH 12/12] Braver: global group shortcuts on macOS
+
+Registers each loaded profile's global group shortcuts with macOS via
+ui::GlobalAcceleratorListener (Carbon RegisterEventHotKey with
+kEventHotKeyExclusive for conflict detection) and enables the group panel
+shortcut field on macOS with local NSEvent capture while recording.
+---
+ app/brave_generated_resources.grd             |   9 +
+ ...browser_context_keyed_service_factories.cc |   8 +
+ browser/ui/BUILD.gn                           |  21 +-
+ browser/ui/tabs/brave_tab_prefs.cc            |   1 +
+ browser/ui/tabs/brave_tab_prefs.h             |   5 +
+ .../ui/tabs/braver_group_global_shortcut.cc   | 134 ++++++--
+ .../ui/tabs/braver_group_global_shortcut.h    |  31 +-
+ .../braver_group_global_shortcut_desktop.h    |  67 ++++
+ .../braver_group_global_shortcut_linux.cc     |   2 +-
+ .../tabs/braver_group_global_shortcut_linux.h |  46 ---
+ .../braver_group_global_shortcut_unittest.cc  |  39 +++
+ ...raver_group_hot_key_service_factory_mac.cc |  50 +++
+ ...braver_group_hot_key_service_factory_mac.h |  43 +++
+ .../tabs/braver_group_hot_key_service_mac.h   |  76 +++++
+ .../tabs/braver_group_hot_key_service_mac.mm  | 286 ++++++++++++++++++
+ ...r_group_hot_key_service_mac_browsertest.mm | 189 ++++++++++++
+ browser/ui/views/tabs/BUILD.gn                |  10 +-
+ .../braver_group_global_shortcut_field.cc     |  64 +++-
+ .../tabs/braver_group_global_shortcut_field.h |  19 +-
+ ...group_global_shortcut_field_browsertest.cc |  16 +-
+ .../groups/tab_group_editor_bubble_view.cc    |   4 +-
+ .../global_accelerator_listener_mac.mm        |  28 ++
+ 22 files changed, 1045 insertions(+), 103 deletions(-)
+ create mode 100644 browser/ui/tabs/braver_group_global_shortcut_desktop.h
+ delete mode 100644 browser/ui/tabs/braver_group_global_shortcut_linux.h
+ create mode 100644 browser/ui/tabs/braver_group_hot_key_service_factory_mac.cc
+ create mode 100644 browser/ui/tabs/braver_group_hot_key_service_factory_mac.h
+ create mode 100644 browser/ui/tabs/braver_group_hot_key_service_mac.h
+ create mode 100644 browser/ui/tabs/braver_group_hot_key_service_mac.mm
+ create mode 100644 browser/ui/tabs/braver_group_hot_key_service_mac_browsertest.mm
+ create mode 100644 chromium_src/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_mac.mm
+
+diff --git a/app/brave_generated_resources.grd b/app/brave_generated_resources.grd
+index 1d25816495c..e16fe44aba3 100644
+--- a/app/brave_generated_resources.grd
++++ b/app/brave_generated_resources.grd
+@@ -850,6 +850,15 @@ Or change later at <ph name="SETTINGS_EXTENIONS_LINK">$2<ex>brave://settings/ext
+         <message name="IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_IN_USE" desc="Error in the global shortcut field when another app already uses the key combination">
+           <ph name="KEYS">$1<ex>Meta+N</ex></ph> is used by <ph name="OWNER">$2<ex>Konsole</ex></ph>
+         </message>
++        <message name="IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_TAKEN" desc="Error in the global shortcut field when the key combination is taken and the system does not say by what">
++          <ph name="KEYS">$1<ex>⌘N</ex></ph> is used by another app or extension
++        </message>
++        <message name="IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_TOOLTIP_MAC" desc="Tooltip of the tab group editor field that records a global keyboard shortcut, on macOS">
++          Press a key combination to open this group from any app while Braver is running. Delete removes it.
++        </message>
++        <message name="IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_NEEDS_MODIFIER_MAC" desc="Error in the global shortcut field when the pressed key has no modifier, on macOS">
++          Add Control, Option, Shift or Command
++        </message>
+         <message name="IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_NEEDS_KDE" desc="Error in the global shortcut field when the desktop is not KDE Plasma">
+           Global shortcuts need KDE Plasma
+         </message>
+diff --git a/browser/browser_context_keyed_service_factories.cc b/browser/browser_context_keyed_service_factories.cc
+index a5f25436d42..5cf0033f7eb 100644
+--- a/browser/browser_context_keyed_service_factories.cc
++++ b/browser/browser_context_keyed_service_factories.cc
+@@ -79,6 +79,10 @@
+ #include "brave/browser/tor/tor_profile_service_factory.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "brave/browser/ui/tabs/braver_group_hot_key_service_factory_mac.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_COMMANDER)
+ #include "brave/browser/ui/commander/commander_service_factory.h"
+ #include "brave/components/commander/common/features.h"
+@@ -217,6 +221,10 @@ void EnsureBrowserContextKeyedServiceFactoriesBuilt() {
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++  braver::GroupHotKeyServiceFactory::GetInstance();
++#endif
++
+ #if defined(TOOLKIT_VIEWS)
+   sidebar::SidebarServiceFactory::GetInstance();
+ #endif
+diff --git a/browser/ui/BUILD.gn b/browser/ui/BUILD.gn
+index 52e50443e68..a4dd23de3f1 100644
+--- a/browser/ui/BUILD.gn
++++ b/browser/ui/BUILD.gn
+@@ -1179,14 +1179,29 @@ source_set("ui") {
+     deps += [ "//brave/components/web_discovery/common" ]
+   }
+ 
++  if (is_linux || is_mac) {
++    sources += [
++      "tabs/braver_group_global_shortcut_desktop.h",
++      "views/tabs/braver_group_global_shortcut_field.cc",
++      "views/tabs/braver_group_global_shortcut_field.h",
++    ]
++  }
++
++  if (is_mac) {
++    sources += [
++      "tabs/braver_group_hot_key_service_factory_mac.cc",
++      "tabs/braver_group_hot_key_service_factory_mac.h",
++      "tabs/braver_group_hot_key_service_mac.h",
++      "tabs/braver_group_hot_key_service_mac.mm",
++    ]
++    deps += [ "//ui/base/accelerators/global_accelerator_listener" ]
++  }
++
+   if (is_linux) {
+     sources += [
+       "tabs/braver_group_global_shortcut_linux.cc",
+-      "tabs/braver_group_global_shortcut_linux.h",
+       "views/brave_views_delegate_linux.cc",
+       "views/brave_views_delegate_linux.h",
+-      "views/tabs/braver_group_global_shortcut_field.cc",
+-      "views/tabs/braver_group_global_shortcut_field.h",
+     ]
+ 
+     deps += [
+diff --git a/browser/ui/tabs/brave_tab_prefs.cc b/browser/ui/tabs/brave_tab_prefs.cc
+index 0d9b448fde3..29b98766dd6 100644
+--- a/browser/ui/tabs/brave_tab_prefs.cc
++++ b/browser/ui/tabs/brave_tab_prefs.cc
+@@ -48,6 +48,7 @@ void RegisterBraveProfilePrefs(PrefRegistrySimple* registry) {
+   registry->RegisterBooleanPref(kGroupStripEnabled, true);
+   registry->RegisterDictionaryPref(kGroupDefaultUrls);
+   registry->RegisterDictionaryPref(kGroupGlobalShortcuts);
++  registry->RegisterDictionaryPref(kGroupGlobalShortcutTitles);
+ 
+   if (base::FeatureList::IsEnabled(tabs::kBraveTreeTab)) {
+     registry->RegisterBooleanPref(kTreeTabsEnabled, false);
+diff --git a/browser/ui/tabs/brave_tab_prefs.h b/browser/ui/tabs/brave_tab_prefs.h
+index fa4c537ea4e..c524399c023 100644
+--- a/browser/ui/tabs/brave_tab_prefs.h
++++ b/browser/ui/tabs/brave_tab_prefs.h
+@@ -59,6 +59,11 @@ inline constexpr char kGroupDefaultUrls[] = "braver.tabs.group_default_urls";
+ inline constexpr char kGroupGlobalShortcuts[] =
+     "braver.tabs.group_global_shortcuts";
+ 
++// Braver: the titles of kGroupGlobalShortcuts' groups as typed, keyed the
++// same, so a key can create its group with the right title.
++inline constexpr char kGroupGlobalShortcutTitles[] =
++    "braver.tabs.group_global_shortcut_titles";
++
+ // A boolean local state pref that, when true, will reduce the height of the
+ // horizontal tab strip and toolbar. This pref is stored in local state instead
+ // of profile prefs in order to allow access where a Profile is not available
+diff --git a/browser/ui/tabs/braver_group_global_shortcut.cc b/browser/ui/tabs/braver_group_global_shortcut.cc
+index 5d8fdce0b72..26fdbbf70ee 100644
+--- a/browser/ui/tabs/braver_group_global_shortcut.cc
++++ b/browser/ui/tabs/braver_group_global_shortcut.cc
+@@ -6,11 +6,14 @@
+ #include "brave/browser/ui/tabs/braver_group_global_shortcut.h"
+ 
+ #include <utility>
++#include <vector>
+ 
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "brave/browser/ui/tabs/brave_tab_prefs.h"
+ #include "brave/browser/ui/tabs/braver_group_tab_utils.h"
++#include "build/build_config.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/prefs/scoped_user_pref_update.h"
+ #include "crypto/hash.h"
+@@ -44,24 +47,27 @@ constexpr int kQtKeyPageDown = 0x01000017;
+ constexpr int kQtKeyF1 = 0x01000030;
+ constexpr int kQtKeyF24 = kQtKeyF1 + 23;
+ 
++// Names of keys that are not printable characters: KDE's, then the symbols
++// macOS menus show.
+ constexpr struct {
+   int qt_key;
+   const char* name;
++  const char* mac_name;
+ } kNamedKeys[] = {
+-    {' ', "Space"},
+-    {kQtKeyTab, "Tab"},
+-    {kQtKeyBackspace, "Backspace"},
+-    {kQtKeyReturn, "Return"},
+-    {kQtKeyInsert, "Ins"},
+-    {kQtKeyDelete, "Del"},
+-    {kQtKeyHome, "Home"},
+-    {kQtKeyEnd, "End"},
+-    {kQtKeyLeft, "Left"},
+-    {kQtKeyUp, "Up"},
+-    {kQtKeyRight, "Right"},
+-    {kQtKeyDown, "Down"},
+-    {kQtKeyPageUp, "PgUp"},
+-    {kQtKeyPageDown, "PgDown"},
++    {' ', "Space", "Space"},
++    {kQtKeyTab, "Tab", "⇥"},
++    {kQtKeyBackspace, "Backspace", "⌫"},
++    {kQtKeyReturn, "Return", "↩"},
++    {kQtKeyInsert, "Ins", "Ins"},
++    {kQtKeyDelete, "Del", "⌦"},
++    {kQtKeyHome, "Home", "↖"},
++    {kQtKeyEnd, "End", "↘"},
++    {kQtKeyLeft, "Left", "←"},
++    {kQtKeyUp, "Up", "↑"},
++    {kQtKeyRight, "Right", "→"},
++    {kQtKeyDown, "Down", "↓"},
++    {kQtKeyPageUp, "PgUp", "⇞"},
++    {kQtKeyPageDown, "PgDown", "⇟"},
+ };
+ 
+ std::optional<int> QtKeyFromKeyboardCode(ui::KeyboardCode key) {
+@@ -130,6 +136,22 @@ std::optional<int> QtKeyFromKeyboardCode(ui::KeyboardCode key) {
+   }
+ }
+ 
++// Text for a key without modifiers, named as on KDE or macOS.
++std::string QtKeyName(int key, bool mac) {
++  for (const auto& named : kNamedKeys) {
++    if (named.qt_key == key) {
++      return mac ? named.mac_name : named.name;
++    }
++  }
++  if (key >= kQtKeyF1 && key <= kQtKeyF24) {
++    return "F" + base::NumberToString(key - kQtKeyF1 + 1);
++  }
++  if (key > ' ' && key < 0x7f) {
++    return std::string(1, static_cast<char>(key));
++  }
++  return "0x" + base::HexEncodeLower(base::byte_span_from_ref(key));
++}
++
+ // Escapes a value for a desktop entry: no line breaks, and backslashes
+ // doubled.
+ std::string EscapeDesktopValue(std::string_view value) {
+@@ -189,6 +211,25 @@ std::optional<int> QtKeyFromKeyPress(ui::KeyboardCode key, int ui_flags) {
+   return qt_key;
+ }
+ 
++std::optional<KeyPress> KeyPressFromQtKey(int qt_key) {
++  const int flags = (qt_key & kQtShift ? ui::EF_SHIFT_DOWN : 0) |
++                    (qt_key & kQtCtrl ? ui::EF_CONTROL_DOWN : 0) |
++                    (qt_key & kQtAlt ? ui::EF_ALT_DOWN : 0) |
++                    (qt_key & kQtMeta ? ui::EF_COMMAND_DOWN : 0);
++  if (!HasShortcutModifier(flags)) {
++    return std::nullopt;
++  }
++  const int key = qt_key & ~kQtModifierMask;
++  // Few enough codes to search, and it stays in step with the forward map.
++  for (int code = 0; code <= 0xff; ++code) {
++    const auto keyboard_code = static_cast<ui::KeyboardCode>(code);
++    if (QtKeyFromKeyboardCode(keyboard_code) == key) {
++      return KeyPress{keyboard_code, flags};
++    }
++  }
++  return std::nullopt;
++}
++
+ std::u16string QtKeyToText(int qt_key) {
+   std::string text;
+   if (qt_key & kQtMeta) {
+@@ -203,20 +244,35 @@ std::u16string QtKeyToText(int qt_key) {
+   if (qt_key & kQtShift) {
+     text += "Shift+";
+   }
+-  const int key = qt_key & ~kQtModifierMask;
+-  for (const auto& named : kNamedKeys) {
+-    if (named.qt_key == key) {
+-      return base::UTF8ToUTF16(text + named.name);
+-    }
++  return base::UTF8ToUTF16(text +
++                           QtKeyName(qt_key & ~kQtModifierMask, /*mac=*/false));
++}
++
++std::u16string QtKeyToMacText(int qt_key) {
++  // Apple's order: Control, Option, Shift, Command.
++  std::string text;
++  if (qt_key & kQtCtrl) {
++    text += "⌃";
+   }
+-  if (key >= kQtKeyF1 && key <= kQtKeyF24) {
+-    text += "F" + base::NumberToString(key - kQtKeyF1 + 1);
+-  } else if (key > ' ' && key < 0x7f) {
+-    text += static_cast<char>(key);
+-  } else {
+-    text += "0x" + base::HexEncodeLower(base::byte_span_from_ref(key));
++  if (qt_key & kQtAlt) {
++    text += "⌥";
++  }
++  if (qt_key & kQtShift) {
++    text += "⇧";
++  }
++  if (qt_key & kQtMeta) {
++    text += "⌘";
+   }
+-  return base::UTF8ToUTF16(text);
++  return base::UTF8ToUTF16(text +
++                           QtKeyName(qt_key & ~kQtModifierMask, /*mac=*/true));
++}
++
++std::u16string QtKeyToDisplayText(int qt_key) {
++#if BUILDFLAG(IS_MAC)
++  return QtKeyToMacText(qt_key);
++#else
++  return QtKeyToText(qt_key);
++#endif
+ }
+ 
+ std::string GroupLauncherFileName(std::string_view profile_dir,
+@@ -291,6 +347,13 @@ void SetGroupGlobalShortcut(PrefService* prefs,
+   if (!prefs || key.empty()) {
+     return;
+   }
++  ScopedDictPrefUpdate titles(prefs, brave_tabs::kGroupGlobalShortcutTitles);
++  if (qt_key) {
++    titles->Set(key, base::TrimWhitespace(title, base::TRIM_ALL));
++  } else {
++    titles->Remove(key);
++  }
++  // Last, so observers of this pref see the title already.
+   ScopedDictPrefUpdate update(prefs, brave_tabs::kGroupGlobalShortcuts);
+   if (qt_key) {
+     update->Set(key, *qt_key);
+@@ -299,4 +362,23 @@ void SetGroupGlobalShortcut(PrefService* prefs,
+   }
+ }
+ 
++std::vector<GroupShortcut> GetGroupGlobalShortcuts(const PrefService* prefs) {
++  std::vector<GroupShortcut> shortcuts;
++  if (!prefs) {
++    return shortcuts;
++  }
++  const auto& titles = prefs->GetDict(brave_tabs::kGroupGlobalShortcutTitles);
++  for (const auto [key, value] :
++       prefs->GetDict(brave_tabs::kGroupGlobalShortcuts)) {
++    if (!value.is_int()) {
++      continue;
++    }
++    // Keys set before titles were stored fall back to the lowercase key.
++    const std::string* title = titles.FindString(key);
++    shortcuts.push_back(
++        {base::UTF8ToUTF16(title ? *title : key), value.GetInt()});
++  }
++  return shortcuts;
++}
++
+ }  // namespace braver
+diff --git a/browser/ui/tabs/braver_group_global_shortcut.h b/browser/ui/tabs/braver_group_global_shortcut.h
+index 12a97453bdb..aa2f6cdfcb3 100644
+--- a/browser/ui/tabs/braver_group_global_shortcut.h
++++ b/browser/ui/tabs/braver_group_global_shortcut.h
+@@ -17,9 +17,22 @@ class PrefService;
+ 
+ namespace braver {
+ 
+-// A global group shortcut is a desktop launcher that runs
+-// `brave --braver-group=<title>`, bound to a key in KDE's shortcut service.
+-// Keys are stored as Qt key codes (modifiers | key), the form KDE uses.
++// A global group shortcut opens a tab group from any app. On Linux it is a
++// desktop launcher that runs `brave --braver-group=<title>`, bound to a key in
++// KDE's shortcut service; on macOS the browser registers the key itself.
++// Keys are stored as Qt key codes (modifiers | key), the form KDE uses, on
++// both. Meta is Command on macOS.
++
++struct KeyPress {
++  ui::KeyboardCode key = ui::VKEY_UNKNOWN;
++  // ui::EventFlags.
++  int ui_flags = 0;
++};
++
++struct GroupShortcut {
++  std::u16string title;
++  int qt_key = 0;
++};
+ 
+ // Converts a key press to a Qt key code. Returns nullopt for keys a global
+ // shortcut cannot use, and for presses without Ctrl, Alt, Shift or Meta.
+@@ -29,9 +42,18 @@ std::optional<int> QtKeyFromKeyPress(ui::KeyboardCode key, int ui_flags);
+ // True when the key press has Ctrl, Alt, Shift or Meta.
+ bool HasShortcutModifier(int ui_flags);
+ 
++// The key press a Qt key code stands for. Inverse of QtKeyFromKeyPress().
++std::optional<KeyPress> KeyPressFromQtKey(int qt_key);
++
+ // Readable text for a Qt key code, in KDE's style: "Meta+Ctrl+Alt+Shift+N".
+ std::u16string QtKeyToText(int qt_key);
+ 
++// Readable text for a Qt key code, in the style of macOS menus: "⌃⌥⇧⌘N".
++std::u16string QtKeyToMacText(int qt_key);
++
++// QtKeyToMacText() on macOS, else QtKeyToText().
++std::u16string QtKeyToDisplayText(int qt_key);
++
+ // File name of the group's launcher in the applications folder. Stable for a
+ // title (trimmed, case-insensitive) in a profile, and distinct across them.
+ std::string GroupLauncherFileName(std::string_view profile_dir,
+@@ -54,6 +76,9 @@ void SetGroupGlobalShortcut(PrefService* prefs,
+                             std::u16string_view title,
+                             std::optional<int> qt_key);
+ 
++// Every stored shortcut, with the title as it was typed when it was set.
++std::vector<GroupShortcut> GetGroupGlobalShortcuts(const PrefService* prefs);
++
+ }  // namespace braver
+ 
+ #endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_GLOBAL_SHORTCUT_H_
+diff --git a/browser/ui/tabs/braver_group_global_shortcut_desktop.h b/browser/ui/tabs/braver_group_global_shortcut_desktop.h
+new file mode 100644
+index 00000000000..60ec3dd17fe
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_global_shortcut_desktop.h
+@@ -0,0 +1,67 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_GLOBAL_SHORTCUT_DESKTOP_H_
++#define BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_GLOBAL_SHORTCUT_DESKTOP_H_
++
++#include <optional>
++#include <string>
++
++#include "base/functional/callback_forward.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "base/functional/callback_helpers.h"
++#endif
++
++class Profile;
++
++namespace braver {
++
++enum class GlobalShortcutResult {
++  kOk,
++  // KDE's shortcut service is not running (Linux).
++  kNeedsKde,
++  // Another action has the key. `used_by` names it when known.
++  kKeyInUse,
++  kFailed,
++};
++
++struct GlobalShortcutOutcome {
++  GlobalShortcutResult result = GlobalShortcutResult::kFailed;
++  // With kKeyInUse, the name of the action that has the key, or empty when
++  // the platform does not say (macOS).
++  std::string used_by;
++};
++
++// Binds `qt_key` (see braver_group_global_shortcut.h) so it opens the group
++// titled `title` in `profile` from anywhere; nullopt removes the binding. On
++// success stores the key in the profile's prefs. `callback` runs on the
++// calling sequence.
++//
++// Linux: binds a launcher in ~/.local/share/applications to the key through
++// KDE, so the key works even with the browser closed.
++// macOS: registers the key with the system while the browser runs (see
++// braver_group_hot_key_service_mac.h).
++void SetGroupGlobalShortcutInDesktop(
++    Profile* profile,
++    std::u16string title,
++    std::optional<int> qt_key,
++    base::OnceCallback<void(GlobalShortcutOutcome)> callback);
++
++#if BUILDFLAG(IS_MAC)
++// macOS swallows a registered global hot key before any window sees it, and
++// dispatches Command/Control/Option key equivalents to menus or the parent
++// browser window before a bubble textfield's HandleKeyEvent(). While the
++// returned runner lives, both registered group keys and local modified key
++// presses call `on_pressed` with their Qt key code instead, so a field
++// recording keys still sees them.
++[[nodiscard]] base::ScopedClosureRunner RecordGroupHotKeys(
++    base::RepeatingCallback<void(int qt_key)> on_pressed);
++#endif
++
++}  // namespace braver
++
++#endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_GLOBAL_SHORTCUT_DESKTOP_H_
+diff --git a/browser/ui/tabs/braver_group_global_shortcut_linux.cc b/browser/ui/tabs/braver_group_global_shortcut_linux.cc
+index 9d48875f706..b4c66119c2a 100644
+--- a/browser/ui/tabs/braver_group_global_shortcut_linux.cc
++++ b/browser/ui/tabs/braver_group_global_shortcut_linux.cc
+@@ -3,7 +3,7 @@
+ // License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ // You can obtain one at https://mozilla.org/MPL/2.0/.
+ 
+-#include "brave/browser/ui/tabs/braver_group_global_shortcut_linux.h"
++#include "brave/browser/ui/tabs/braver_group_global_shortcut_desktop.h"
+ 
+ #include <memory>
+ #include <utility>
+diff --git a/browser/ui/tabs/braver_group_global_shortcut_linux.h b/browser/ui/tabs/braver_group_global_shortcut_linux.h
+deleted file mode 100644
+index 566f301491f..00000000000
+--- a/browser/ui/tabs/braver_group_global_shortcut_linux.h
++++ /dev/null
+@@ -1,46 +0,0 @@
+-// Copyright (c) 2026 The Braver Authors. All rights reserved.
+-// This Source Code Form is subject to the terms of the Mozilla Public
+-// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+-// You can obtain one at https://mozilla.org/MPL/2.0/.
+-
+-#ifndef BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_GLOBAL_SHORTCUT_LINUX_H_
+-#define BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_GLOBAL_SHORTCUT_LINUX_H_
+-
+-#include <optional>
+-#include <string>
+-
+-#include "base/functional/callback_forward.h"
+-
+-class Profile;
+-
+-namespace braver {
+-
+-enum class GlobalShortcutResult {
+-  kOk,
+-  // KDE's shortcut service is not running.
+-  kNeedsKde,
+-  // Another action has the key.
+-  kKeyInUse,
+-  kFailed,
+-};
+-
+-struct GlobalShortcutOutcome {
+-  GlobalShortcutResult result = GlobalShortcutResult::kFailed;
+-  // With kKeyInUse, the name of the action that has the key.
+-  std::string used_by;
+-};
+-
+-// Binds `qt_key` (see braver_group_global_shortcut.h) in KDE so it opens the
+-// group titled `title` in `profile` from anywhere, even with the browser
+-// closed. nullopt removes the binding. Writes or deletes the group's launcher
+-// in ~/.local/share/applications, and on success stores the key in the
+-// profile's prefs. `callback` runs on the calling sequence.
+-void SetGroupGlobalShortcutInDesktop(
+-    Profile* profile,
+-    std::u16string title,
+-    std::optional<int> qt_key,
+-    base::OnceCallback<void(GlobalShortcutOutcome)> callback);
+-
+-}  // namespace braver
+-
+-#endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_GLOBAL_SHORTCUT_LINUX_H_
+diff --git a/browser/ui/tabs/braver_group_global_shortcut_unittest.cc b/browser/ui/tabs/braver_group_global_shortcut_unittest.cc
+index 1cc04ad5831..bd3d0cd2098 100644
+--- a/browser/ui/tabs/braver_group_global_shortcut_unittest.cc
++++ b/browser/ui/tabs/braver_group_global_shortcut_unittest.cc
+@@ -5,6 +5,9 @@
+ 
+ #include "brave/browser/ui/tabs/braver_group_global_shortcut.h"
+ 
++#include <initializer_list>
++#include <vector>
++
+ #include "brave/browser/ui/tabs/brave_tab_prefs.h"
+ #include "components/prefs/pref_registry_simple.h"
+ #include "components/prefs/testing_pref_service.h"
+@@ -37,6 +40,33 @@ TEST(BraverGroupGlobalShortcutTest, QtKeyToText) {
+                                                       ui::EF_CONTROL_DOWN)));
+ }
+ 
++TEST(BraverGroupGlobalShortcutTest, QtKeyBackToKeyPress) {
++  for (const auto [key, flags] : std::initializer_list<KeyPress>{
++           {ui::VKEY_N, ui::EF_COMMAND_DOWN},
++           {ui::VKEY_F5,
++            ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN | ui::EF_SHIFT_DOWN},
++           {ui::VKEY_SPACE, ui::EF_ALT_DOWN},
++           {ui::VKEY_OEM_2, ui::EF_CONTROL_DOWN},
++           {ui::VKEY_NEXT, ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN},
++       }) {
++    const std::optional<KeyPress> press =
++        KeyPressFromQtKey(*QtKeyFromKeyPress(key, flags));
++    ASSERT_TRUE(press);
++    EXPECT_EQ(key, press->key);
++    EXPECT_EQ(flags, press->ui_flags);
++  }
++  // No modifier, or a key nothing maps to.
++  EXPECT_FALSE(KeyPressFromQtKey('N'));
++  EXPECT_FALSE(KeyPressFromQtKey(0x10000000 | 0x01000099));
++}
++
++TEST(BraverGroupGlobalShortcutTest, QtKeyToMacText) {
++  EXPECT_EQ(u"⌘N", QtKeyToMacText(0x1000004e));
++  EXPECT_EQ(u"⌃⌥⇧F5", QtKeyToMacText(0x0f000034));
++  EXPECT_EQ(u"⌥Space", QtKeyToMacText(0x08000020));
++  EXPECT_EQ(u"⌃⌘⇟", QtKeyToMacText(0x14000000 | 0x01000017));
++}
++
+ TEST(BraverGroupGlobalShortcutTest, LauncherFileName) {
+   const std::string notion = GroupLauncherFileName("Default", u"Notion");
+   EXPECT_TRUE(notion.starts_with("braver-group-notion-"));
+@@ -79,6 +109,15 @@ TEST(BraverGroupGlobalShortcutTest, StoredByTitleKey) {
+   SetGroupGlobalShortcut(&prefs, u"NOTION", std::nullopt);
+   EXPECT_FALSE(GetGroupGlobalShortcut(&prefs, u"Notion"));
+ 
++  // The list keeps the title as typed.
++  SetGroupGlobalShortcut(&prefs, u" My Mail ", 0x1000004d);
++  const std::vector<GroupShortcut> shortcuts = GetGroupGlobalShortcuts(&prefs);
++  ASSERT_EQ(1u, shortcuts.size());
++  EXPECT_EQ(u"My Mail", shortcuts[0].title);
++  EXPECT_EQ(0x1000004d, shortcuts[0].qt_key);
++  SetGroupGlobalShortcut(&prefs, u"my mail", std::nullopt);
++  EXPECT_TRUE(GetGroupGlobalShortcuts(&prefs).empty());
++
+   // Blank titles cannot have one.
+   SetGroupGlobalShortcut(&prefs, u"  ", 0x1000004e);
+   EXPECT_FALSE(GetGroupGlobalShortcut(&prefs, u""));
+diff --git a/browser/ui/tabs/braver_group_hot_key_service_factory_mac.cc b/browser/ui/tabs/braver_group_hot_key_service_factory_mac.cc
+new file mode 100644
+index 00000000000..3c032628c5c
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_hot_key_service_factory_mac.cc
+@@ -0,0 +1,50 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_hot_key_service_factory_mac.h"
++
++#include <memory>
++
++#include "base/no_destructor.h"
++#include "brave/browser/ui/tabs/braver_group_hot_key_service_mac.h"
++#include "chrome/browser/profiles/profile.h"
++
++namespace braver {
++
++// static
++GroupHotKeyService* GroupHotKeyServiceFactory::GetForProfile(Profile* profile) {
++  return static_cast<GroupHotKeyService*>(
++      GetInstance()->GetServiceForBrowserContext(profile, true));
++}
++
++// static
++GroupHotKeyServiceFactory* GroupHotKeyServiceFactory::GetInstance() {
++  static base::NoDestructor<GroupHotKeyServiceFactory> instance;
++  return instance.get();
++}
++
++GroupHotKeyServiceFactory::GroupHotKeyServiceFactory()
++    : ProfileKeyedServiceFactory(
++          "BraverGroupHotKeyService",
++          // Like --braver-group: never incognito, guest or Tor profiles.
++          ProfileSelections::Builder()
++              .WithRegular(ProfileSelection::kOriginalOnly)
++              .WithGuest(ProfileSelection::kNone)
++              .Build()) {}
++
++GroupHotKeyServiceFactory::~GroupHotKeyServiceFactory() = default;
++
++std::unique_ptr<KeyedService>
++GroupHotKeyServiceFactory::BuildServiceInstanceForBrowserContext(
++    content::BrowserContext* context) const {
++  return std::make_unique<GroupHotKeyService>(
++      Profile::FromBrowserContext(context));
++}
++
++bool GroupHotKeyServiceFactory::ServiceIsCreatedWithBrowserContext() const {
++  return true;
++}
++
++}  // namespace braver
+diff --git a/browser/ui/tabs/braver_group_hot_key_service_factory_mac.h b/browser/ui/tabs/braver_group_hot_key_service_factory_mac.h
+new file mode 100644
+index 00000000000..1b2084c4ccf
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_hot_key_service_factory_mac.h
+@@ -0,0 +1,43 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_HOT_KEY_SERVICE_FACTORY_MAC_H_
++#define BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_HOT_KEY_SERVICE_FACTORY_MAC_H_
++
++#include <memory>
++
++#include "chrome/browser/profiles/profile_keyed_service_factory.h"
++
++namespace base {
++template <typename T>
++class NoDestructor;
++}  // namespace base
++
++namespace braver {
++
++class GroupHotKeyService;
++
++// One GroupHotKeyService per regular profile, created with the profile so its
++// keys work before any group panel opens.
++class GroupHotKeyServiceFactory : public ProfileKeyedServiceFactory {
++ public:
++  static GroupHotKeyService* GetForProfile(Profile* profile);
++  static GroupHotKeyServiceFactory* GetInstance();
++
++ private:
++  friend base::NoDestructor<GroupHotKeyServiceFactory>;
++
++  GroupHotKeyServiceFactory();
++  ~GroupHotKeyServiceFactory() override;
++
++  // BrowserContextKeyedServiceFactory:
++  std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
++      content::BrowserContext* context) const override;
++  bool ServiceIsCreatedWithBrowserContext() const override;
++};
++
++}  // namespace braver
++
++#endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_HOT_KEY_SERVICE_FACTORY_MAC_H_
+diff --git a/browser/ui/tabs/braver_group_hot_key_service_mac.h b/browser/ui/tabs/braver_group_hot_key_service_mac.h
+new file mode 100644
+index 00000000000..b0c8e6fd900
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_hot_key_service_mac.h
+@@ -0,0 +1,76 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_HOT_KEY_SERVICE_MAC_H_
++#define BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_HOT_KEY_SERVICE_MAC_H_
++
++#include <map>
++#include <optional>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "brave/browser/ui/tabs/braver_group_global_shortcut_desktop.h"
++#include "components/keyed_service/core/keyed_service.h"
++#include "components/prefs/pref_change_registrar.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
++
++class Profile;
++
++namespace braver {
++
++// Registers a profile's global group shortcuts with macOS while the profile
++// is loaded. A key opens its group like --braver-group does. Brave keeps
++// profiles loaded after their last window closes, so the keys work as long
++// as the browser runs; they do not start it.
++//
++// Keys come from the profile's prefs and follow them. When two profiles
++// store the same key, the first to register it has it.
++class GroupHotKeyService : public KeyedService,
++                           public ui::GlobalAcceleratorListener::Observer {
++ public:
++  explicit GroupHotKeyService(Profile* profile);
++  GroupHotKeyService(const GroupHotKeyService&) = delete;
++  GroupHotKeyService& operator=(const GroupHotKeyService&) = delete;
++  ~GroupHotKeyService() override;
++
++  // See SetGroupGlobalShortcutInDesktop().
++  GlobalShortcutOutcome SetShortcut(std::u16string_view title,
++                                    std::optional<int> qt_key);
++
++  // True when the profile's key `qt_key` is registered with macOS.
++  bool IsRegistered(int qt_key) const;
++
++  // KeyedService:
++  void Shutdown() override;
++
++  // ui::GlobalAcceleratorListener::Observer:
++  void OnKeyPressed(const ui::Accelerator& accelerator) override;
++  void ExecuteCommand(const std::string& accelerator_group_id,
++                      const std::string& command_id) override;
++
++ private:
++  struct Registration {
++    std::u16string title;
++    int qt_key = 0;
++  };
++
++  // Brings the registered keys in line with the prefs.
++  void Sync();
++  bool Register(const ui::Accelerator& accelerator,
++                const std::u16string& title,
++                int qt_key);
++  void Unregister(const ui::Accelerator& accelerator);
++
++  raw_ptr<Profile> profile_;
++  PrefChangeRegistrar pref_change_registrar_;
++  // Keyed by title key (GroupKeyFromTitle).
++  std::map<std::string, ui::Accelerator> accelerators_;
++  std::map<ui::Accelerator, Registration> registrations_;
++};
++
++}  // namespace braver
++
++#endif  // BRAVE_BROWSER_UI_TABS_BRAVER_GROUP_HOT_KEY_SERVICE_MAC_H_
+diff --git a/browser/ui/tabs/braver_group_hot_key_service_mac.mm b/browser/ui/tabs/braver_group_hot_key_service_mac.mm
+new file mode 100644
+index 00000000000..815cc4c4db4
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_hot_key_service_mac.mm
+@@ -0,0 +1,286 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_hot_key_service_mac.h"
++
++#import <AppKit/AppKit.h>
++
++#include <cstdint>
++#include <set>
++#include <utility>
++#include <vector>
++
++#include "base/apple/owned_objc.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "brave/browser/ui/tabs/brave_tab_prefs.h"
++#include "brave/browser/ui/tabs/braver_group_global_shortcut.h"
++#include "brave/browser/ui/tabs/braver_group_hot_key_service_factory_mac.h"
++#include "brave/browser/ui/tabs/braver_group_launcher.h"
++#include "brave/browser/ui/tabs/braver_group_tab_utils.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/prefs/pref_service.h"
++#include "ui/events/event.h"
++
++namespace braver {
++
++namespace {
++
++std::set<GroupHotKeyService*>& Services() {
++  static base::NoDestructor<std::set<GroupHotKeyService*>> services;
++  return *services;
++}
++
++struct RecorderState {
++  uint64_t token = 0;
++  base::RepeatingCallback<void(int)> callback;
++};
++
++RecorderState& Recorder() {
++  static base::NoDestructor<RecorderState> recorder;
++  return *recorder;
++}
++
++std::optional<ui::Accelerator> AcceleratorFromQtKey(int qt_key) {
++  const std::optional<KeyPress> press = KeyPressFromQtKey(qt_key);
++  if (!press) {
++    return std::nullopt;
++  }
++  return ui::Accelerator(press->key, press->ui_flags);
++}
++
++}  // namespace
++
++GroupHotKeyService::GroupHotKeyService(Profile* profile) : profile_(profile) {
++  Services().insert(this);
++  pref_change_registrar_.Init(profile_->GetPrefs());
++  pref_change_registrar_.Add(
++      brave_tabs::kGroupGlobalShortcuts,
++      base::BindRepeating(&GroupHotKeyService::Sync, base::Unretained(this)));
++  Sync();
++}
++
++GroupHotKeyService::~GroupHotKeyService() {
++  Services().erase(this);
++}
++
++void GroupHotKeyService::Shutdown() {
++  pref_change_registrar_.Reset();
++  if (!registrations_.empty()) {
++    ui::GlobalAcceleratorListener::GetInstance()->UnregisterAccelerators(this);
++  }
++  registrations_.clear();
++  accelerators_.clear();
++  Services().erase(this);
++}
++
++GlobalShortcutOutcome GroupHotKeyService::SetShortcut(
++    std::u16string_view title,
++    std::optional<int> qt_key) {
++  const std::string key = GroupKeyFromTitle(title);
++  if (key.empty()) {
++    return {GlobalShortcutResult::kFailed};
++  }
++  PrefService* prefs = profile_->GetPrefs();
++  if (!qt_key) {
++    // Sync() drops the registration.
++    SetGroupGlobalShortcut(prefs, title, std::nullopt);
++    return {GlobalShortcutResult::kOk};
++  }
++
++  const std::optional<ui::Accelerator> accelerator =
++      AcceleratorFromQtKey(*qt_key);
++  if (!accelerator) {
++    return {GlobalShortcutResult::kFailed};
++  }
++  const auto current = accelerators_.find(key);
++  const bool already_ours =
++      current != accelerators_.end() && current->second == *accelerator;
++  if (!already_ours) {
++    // Name the group that has the key, in any profile.
++    for (const GroupHotKeyService* service : Services()) {
++      const auto owner = service->registrations_.find(*accelerator);
++      if (owner != service->registrations_.end()) {
++        return {GlobalShortcutResult::kKeyInUse,
++                GroupLauncherName(owner->second.title)};
++      }
++    }
++    if (ui::GlobalAcceleratorListener::GetInstance()
++            ->IsShortcutHandlingSuspended()) {
++      return {GlobalShortcutResult::kFailed};
++    }
++    std::optional<ui::Accelerator> previous;
++    if (current != accelerators_.end()) {
++      previous = current->second;
++    }
++    if (!Register(*accelerator, std::u16string(title), *qt_key)) {
++      // An extension or another app has it; macOS does not say which.
++      return {GlobalShortcutResult::kKeyInUse};
++    }
++    if (previous) {
++      Unregister(*previous);
++    }
++  }
++  // Sync() then finds the key registered already.
++  SetGroupGlobalShortcut(prefs, title, qt_key);
++  return {GlobalShortcutResult::kOk};
++}
++
++bool GroupHotKeyService::IsRegistered(int qt_key) const {
++  const std::optional<ui::Accelerator> accelerator =
++      AcceleratorFromQtKey(qt_key);
++  return accelerator && registrations_.contains(*accelerator);
++}
++
++void GroupHotKeyService::OnKeyPressed(const ui::Accelerator& accelerator) {
++  const auto it = registrations_.find(accelerator);
++  if (it == registrations_.end()) {
++    return;
++  }
++  if (Recorder().callback) {
++    Recorder().callback.Run(it->second.qt_key);
++    return;
++  }
++  OpenGroup(profile_, it->second.title, /*activation_token=*/std::string(),
++            /*close_blank_tab=*/false);
++}
++
++void GroupHotKeyService::ExecuteCommand(const std::string& accelerator_group_id,
++                                        const std::string& command_id) {}
++
++void GroupHotKeyService::Sync() {
++  std::map<std::string, GroupShortcut> wanted;
++  for (auto& shortcut : GetGroupGlobalShortcuts(profile_->GetPrefs())) {
++    wanted.emplace(GroupKeyFromTitle(shortcut.title), std::move(shortcut));
++  }
++
++  std::vector<ui::Accelerator> stale;
++  for (const auto& [key, accelerator] : accelerators_) {
++    const auto it = wanted.find(key);
++    Registration& registration = registrations_.at(accelerator);
++    if (it == wanted.end() || it->second.qt_key != registration.qt_key) {
++      stale.push_back(accelerator);
++    } else {
++      registration.title = it->second.title;
++    }
++  }
++  for (const auto& accelerator : stale) {
++    Unregister(accelerator);
++  }
++
++  for (const auto& [key, shortcut] : wanted) {
++    if (accelerators_.contains(key)) {
++      continue;
++    }
++    const std::optional<ui::Accelerator> accelerator =
++        AcceleratorFromQtKey(shortcut.qt_key);
++    if (!accelerator) {
++      continue;
++    }
++    if (!Register(*accelerator, shortcut.title, shortcut.qt_key)) {
++      LOG(WARNING) << "Could not register the global shortcut of group \""
++                   << base::UTF16ToUTF8(shortcut.title)
++                   << "\"; something else has the key.";
++    }
++  }
++}
++
++bool GroupHotKeyService::Register(const ui::Accelerator& accelerator,
++                                  const std::u16string& title,
++                                  int qt_key) {
++  auto* listener = ui::GlobalAcceleratorListener::GetInstance();
++  if (!listener || registrations_.contains(accelerator) ||
++      !listener->RegisterAccelerator(accelerator, this)) {
++    return false;
++  }
++  registrations_[accelerator] = {title, qt_key};
++  accelerators_[GroupKeyFromTitle(title)] = accelerator;
++  return true;
++}
++
++void GroupHotKeyService::Unregister(const ui::Accelerator& accelerator) {
++  const auto it = registrations_.find(accelerator);
++  if (it == registrations_.end()) {
++    return;
++  }
++  const auto key_it = accelerators_.find(GroupKeyFromTitle(it->second.title));
++  if (key_it != accelerators_.end() && key_it->second == accelerator) {
++    accelerators_.erase(key_it);
++  }
++  registrations_.erase(it);
++  ui::GlobalAcceleratorListener::GetInstance()->UnregisterAccelerator(
++      accelerator, this);
++}
++
++void SetGroupGlobalShortcutInDesktop(
++    Profile* profile,
++    std::u16string title,
++    std::optional<int> qt_key,
++    base::OnceCallback<void(GlobalShortcutOutcome)> callback) {
++  GroupHotKeyService* service =
++      GroupHotKeyServiceFactory::GetForProfile(profile);
++  GlobalShortcutOutcome outcome =
++      service ? service->SetShortcut(title, qt_key)
++              : GlobalShortcutOutcome{GlobalShortcutResult::kFailed};
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(std::move(callback), std::move(outcome)));
++}
++
++base::ScopedClosureRunner RecordGroupHotKeys(
++    base::RepeatingCallback<void(int qt_key)> on_pressed) {
++  const uint64_t token = ++Recorder().token;
++  Recorder().callback = std::move(on_pressed);
++
++  // Intercept Command/Control/Option key-downs before AppKit dispatches them
++  // to the main menu or the parent browser window's CommandDispatcher (e.g.
++  // Cmd+N, Cmd+W, Ctrl+1..9) or composes Option dead keys. Plain keys (Tab,
++  // Shift+Tab, Escape, Return, Backspace, Delete) keep flowing to the field.
++  id monitor = [NSEvent
++      addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
++                                   handler:^NSEvent*(NSEvent* event) {
++                                     if (Recorder().token != token ||
++                                         !Recorder().callback) {
++                                       return event;
++                                     }
++                                     constexpr NSEventModifierFlags
++                                         kInterceptedMods =
++                                             NSEventModifierFlagControl |
++                                             NSEventModifierFlagOption |
++                                             NSEventModifierFlagCommand;
++                                     if (!(event.modifierFlags &
++                                           kInterceptedMods)) {
++                                       return event;
++                                     }
++                                     if (event.isARepeat) {
++                                       return nil;
++                                     }
++                                     const ui::KeyEvent key_event(
++                                         (base::apple::OwnedNSEvent(event)));
++                                     const std::optional<int> qt_key =
++                                         QtKeyFromKeyPress(key_event.key_code(),
++                                                           key_event.flags());
++                                     if (qt_key) {
++                                       Recorder().callback.Run(*qt_key);
++                                     }
++                                     return nil;
++                                   }];
++
++  return base::ScopedClosureRunner(base::BindOnce(
++      [](uint64_t expected_token, id local_monitor) {
++        if (Recorder().token == expected_token) {
++          Recorder().callback.Reset();
++        }
++        if (local_monitor) {
++          [NSEvent removeMonitor:local_monitor];
++        }
++      },
++      token, monitor));
++}
++
++}  // namespace braver
+diff --git a/browser/ui/tabs/braver_group_hot_key_service_mac_browsertest.mm b/browser/ui/tabs/braver_group_hot_key_service_mac_browsertest.mm
+new file mode 100644
+index 00000000000..22022ab82df
+--- /dev/null
++++ b/browser/ui/tabs/braver_group_hot_key_service_mac_browsertest.mm
+@@ -0,0 +1,189 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "brave/browser/ui/tabs/braver_group_hot_key_service_mac.h"
++
++#import <AppKit/AppKit.h>
++#include <Carbon/Carbon.h>
++
++#include <optional>
++#include <vector>
++
++#include "base/run_loop.h"
++#include "base/test/bind.h"
++#include "base/test/run_until.h"
++#include "brave/browser/ui/tabs/braver_group_global_shortcut.h"
++#include "brave/browser/ui/tabs/braver_group_global_shortcut_desktop.h"
++#include "brave/browser/ui/tabs/braver_group_hot_key_service_factory_mac.h"
++#include "brave/browser/ui/tabs/braver_group_launcher.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/tabs/public/tab_group.h"
++#include "content/public/test/browser_test.h"
++#include "testing/gtest/include/gtest/gtest.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++
++namespace braver {
++
++namespace {
++
++// Keys nothing else on a Mac is likely to hold.
++constexpr int kHyper = ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN |
++                       ui::EF_SHIFT_DOWN | ui::EF_COMMAND_DOWN;
++const int kKeyF13 = *QtKeyFromKeyPress(ui::VKEY_F13, kHyper);
++const int kKeyF14 = *QtKeyFromKeyPress(ui::VKEY_F14, kHyper);
++
++NSEvent* MakeKeyDownEvent(NSEventModifierFlags flags,
++                          NSString* characters,
++                          unsigned short key_code) {
++  return [NSEvent keyEventWithType:NSEventTypeKeyDown
++                          location:NSZeroPoint
++                     modifierFlags:flags
++                         timestamp:0
++                      windowNumber:0
++                           context:nil
++                        characters:characters
++       charactersIgnoringModifiers:characters
++                         isARepeat:NO
++                           keyCode:key_code];
++}
++
++}  // namespace
++
++class BraverGroupHotKeyServiceBrowserTest : public InProcessBrowserTest {
++ public:
++  GroupHotKeyService* service() {
++    return GroupHotKeyServiceFactory::GetForProfile(browser()->GetProfile());
++  }
++  PrefService* prefs() { return browser()->GetProfile()->GetPrefs(); }
++
++  void Press(int qt_key) {
++    const KeyPress press = *KeyPressFromQtKey(qt_key);
++    service()->OnKeyPressed(ui::Accelerator(press.key, press.ui_flags));
++  }
++
++  void TearDownOnMainThread() override {
++    // Leave no keys registered with the system.
++    SetGroupGlobalShortcut(prefs(), u"Notion", std::nullopt);
++    SetGroupGlobalShortcut(prefs(), u"Mail", std::nullopt);
++    InProcessBrowserTest::TearDownOnMainThread();
++  }
++};
++
++IN_PROC_BROWSER_TEST_F(BraverGroupHotKeyServiceBrowserTest, FollowsPrefs) {
++  ASSERT_TRUE(service());
++  EXPECT_FALSE(service()->IsRegistered(kKeyF13));
++
++  SetGroupGlobalShortcut(prefs(), u"Notion", kKeyF13);
++  EXPECT_TRUE(service()->IsRegistered(kKeyF13));
++
++  // A new key replaces the old one.
++  SetGroupGlobalShortcut(prefs(), u"notion", kKeyF14);
++  EXPECT_FALSE(service()->IsRegistered(kKeyF13));
++  EXPECT_TRUE(service()->IsRegistered(kKeyF14));
++
++  SetGroupGlobalShortcut(prefs(), u"Notion", std::nullopt);
++  EXPECT_FALSE(service()->IsRegistered(kKeyF14));
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupHotKeyServiceBrowserTest,
++                       SetShortcutReportsTakenKeys) {
++  EXPECT_EQ(GlobalShortcutResult::kOk,
++            service()->SetShortcut(u"Mail", kKeyF13).result);
++  EXPECT_EQ(kKeyF13, GetGroupGlobalShortcut(prefs(), u"Mail"));
++
++  // Another group has it.
++  const GlobalShortcutOutcome outcome =
++      service()->SetShortcut(u"Notion", kKeyF13);
++  EXPECT_EQ(GlobalShortcutResult::kKeyInUse, outcome.result);
++  EXPECT_EQ("Braver: Mail", outcome.used_by);
++  EXPECT_FALSE(GetGroupGlobalShortcut(prefs(), u"Notion"));
++
++  // Something outside Braver's groups has it.
++  class Holder : public ui::GlobalAcceleratorListener::Observer {
++    void OnKeyPressed(const ui::Accelerator&) override {}
++    void ExecuteCommand(const std::string&, const std::string&) override {}
++  } holder;
++  const KeyPress press = *KeyPressFromQtKey(kKeyF14);
++  const ui::Accelerator f14(press.key, press.ui_flags);
++  auto* listener = ui::GlobalAcceleratorListener::GetInstance();
++  ASSERT_TRUE(listener->RegisterAccelerator(f14, &holder));
++  const GlobalShortcutOutcome taken =
++      service()->SetShortcut(u"Notion", kKeyF14);
++  EXPECT_EQ(GlobalShortcutResult::kKeyInUse, taken.result);
++  EXPECT_TRUE(taken.used_by.empty());
++  listener->UnregisterAccelerator(f14, &holder);
++
++  // Removing frees the key.
++  EXPECT_EQ(GlobalShortcutResult::kOk,
++            service()->SetShortcut(u"Mail", std::nullopt).result);
++  EXPECT_FALSE(service()->IsRegistered(kKeyF13));
++  EXPECT_EQ(GlobalShortcutResult::kOk,
++            service()->SetShortcut(u"Notion", kKeyF13).result);
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupHotKeyServiceBrowserTest,
++                       KeyOpensGroupWithTypedTitle) {
++  SetGroupGlobalShortcut(prefs(), u"Notion", kKeyF13);
++  Press(kKeyF13);
++  ASSERT_TRUE(base::test::RunUntil([&] {
++    return FindBrowserWithGroup(browser()->GetProfile(), u"notion") != nullptr;
++  }));
++  const TabStripModel* model = browser()->tab_strip_model();
++  const auto group = model->GetTabGroupForTab(model->active_index());
++  ASSERT_TRUE(group);
++  EXPECT_EQ(u"Notion",
++            model->group_model()->GetTabGroup(*group)->visual_data()->title());
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupHotKeyServiceBrowserTest,
++                       RecorderTakesKeys) {
++  SetGroupGlobalShortcut(prefs(), u"Notion", kKeyF13);
++  std::optional<int> recorded;
++  {
++    base::ScopedClosureRunner recording = RecordGroupHotKeys(
++        base::BindLambdaForTesting([&](int qt_key) { recorded = qt_key; }));
++    Press(kKeyF13);
++  }
++  EXPECT_EQ(kKeyF13, recorded);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_FALSE(FindBrowserWithGroup(browser()->GetProfile(), u"Notion"));
++}
++
++IN_PROC_BROWSER_TEST_F(BraverGroupHotKeyServiceBrowserTest,
++                       RecorderCapturesCommandAndControlEvents) {
++  const size_t initial_browsers = GetAllBrowserWindowInterfaces().size();
++  std::vector<int> recorded;
++  {
++    base::ScopedClosureRunner recording = RecordGroupHotKeys(
++        base::BindLambdaForTesting(
++            [&](int qt_key) { recorded.push_back(qt_key); }));
++
++    // Cmd+N would normally open a new browser window; Ctrl+1 would normally
++    // select a group tab. Both must be recorded and consumed.
++    [NSApp postEvent:MakeKeyDownEvent(NSEventModifierFlagCommand, @"n",
++                                      kVK_ANSI_N)
++             atStart:NO];
++    [NSApp postEvent:MakeKeyDownEvent(NSEventModifierFlagControl, @"1",
++                                      kVK_ANSI_1)
++             atStart:NO];
++    ASSERT_TRUE(base::test::RunUntil([&] { return recorded.size() == 2u; }));
++  }
++
++  EXPECT_EQ(*QtKeyFromKeyPress(ui::VKEY_N, ui::EF_COMMAND_DOWN), recorded[0]);
++  EXPECT_EQ(*QtKeyFromKeyPress(ui::VKEY_1, ui::EF_CONTROL_DOWN), recorded[1]);
++  base::RunLoop().RunUntilIdle();
++  EXPECT_EQ(initial_browsers, GetAllBrowserWindowInterfaces().size());
++}
++
++}  // namespace braver
+diff --git a/browser/ui/views/tabs/BUILD.gn b/browser/ui/views/tabs/BUILD.gn
+index bc2ce6de189..c87cafe4eb8 100644
+--- a/browser/ui/views/tabs/BUILD.gn
++++ b/browser/ui/views/tabs/BUILD.gn
+@@ -45,7 +45,7 @@ source_set("browser_tests") {
+     "//ui/gfx:test_support",
+   ]
+ 
+-  if (is_linux) {
++  if (is_linux || is_mac) {
+     sources += [ "//brave/browser/ui/views/tabs/braver_group_global_shortcut_field_browsertest.cc" ]
+     deps += [
+       "//components/tab_groups",
+@@ -54,6 +54,14 @@ source_set("browser_tests") {
+     ]
+   }
+ 
++  if (is_mac) {
++    sources += [ "//brave/browser/ui/tabs/braver_group_hot_key_service_mac_browsertest.mm" ]
++    deps += [
++      "//components/tabs:public",
++      "//ui/base/accelerators/global_accelerator_listener",
++    ]
++  }
++
+   if (use_ozone) {
+     public_deps = [
+       "//ui/ozone",
+diff --git a/browser/ui/views/tabs/braver_group_global_shortcut_field.cc b/browser/ui/views/tabs/braver_group_global_shortcut_field.cc
+index c3d0efc16e3..b9924d75be6 100644
+--- a/browser/ui/views/tabs/braver_group_global_shortcut_field.cc
++++ b/browser/ui/views/tabs/braver_group_global_shortcut_field.cc
+@@ -9,8 +9,9 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "build/build_config.h"
+ #include "brave/browser/ui/tabs/braver_group_global_shortcut.h"
+-#include "brave/browser/ui/tabs/braver_group_global_shortcut_linux.h"
++#include "brave/browser/ui/tabs/braver_group_global_shortcut_desktop.h"
+ #include "brave/browser/ui/tabs/braver_group_tab_utils.h"
+ #include "brave/grit/brave_generated_resources.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -73,8 +74,13 @@ GroupGlobalShortcutField::GroupGlobalShortcutField(
+       IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_PLACEHOLDER));
+   GetViewAccessibility().SetName(
+       l10n_util::GetStringUTF16(IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_ACCNAME));
++#if BUILDFLAG(IS_MAC)
++  SetTooltipText(l10n_util::GetStringUTF16(
++      IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_TOOLTIP_MAC));
++#else
+   SetTooltipText(
+       l10n_util::GetStringUTF16(IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_TOOLTIP));
++#endif
+   // Typing records keys instead of editing text. Keep the normal look.
+   SetReadOnly(true);
+   SetBackgroundColor(ui::kColorTextfieldBackground);
+@@ -119,10 +125,8 @@ bool GroupGlobalShortcutField::HandleKeyEvent(views::Textfield* sender,
+     return true;
+   }
+ 
+-  const std::optional<int> stored =
+-      GetGroupGlobalShortcut(GetPrefs(), GetGroupTitle());
+   if (!modifiers && (key == ui::VKEY_BACK || key == ui::VKEY_DELETE)) {
+-    if (stored) {
++    if (GetGroupGlobalShortcut(GetPrefs(), GetGroupTitle())) {
+       Apply(std::nullopt);
+     } else {
+       ShowStoredShortcut();
+@@ -133,19 +137,46 @@ bool GroupGlobalShortcutField::HandleKeyEvent(views::Textfield* sender,
+   const std::optional<int> qt_key = QtKeyFromKeyPress(key, key_event.flags());
+   if (!qt_key) {
+     if (!HasShortcutModifier(key_event.flags())) {
++#if BUILDFLAG(IS_MAC)
++      ShowError(l10n_util::GetStringUTF16(
++          IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_NEEDS_MODIFIER_MAC));
++#else
+       ShowError(l10n_util::GetStringUTF16(
+           IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_NEEDS_MODIFIER));
++#endif
+     }
+     return true;
+   }
+-  if (qt_key == stored) {
++  OnShortcutPressed(*qt_key);
++  return true;
++}
++
++void GroupGlobalShortcutField::OnShortcutPressed(int qt_key) {
++  if (busy_ || !browser_) {
++    return;
++  }
++  if (qt_key == GetGroupGlobalShortcut(GetPrefs(), GetGroupTitle())) {
+     ShowStoredShortcut();
+-    return true;
++    return;
+   }
+   Apply(qt_key);
+-  return true;
+ }
+ 
++#if BUILDFLAG(IS_MAC)
++void GroupGlobalShortcutField::OnFocus() {
++  views::Textfield::OnFocus();
++  // A group key already registered never reaches this view as a key event.
++  hot_key_recording_ = RecordGroupHotKeys(
++      base::BindRepeating(&GroupGlobalShortcutField::OnShortcutPressed,
++                          weak_factory_.GetWeakPtr()));
++}
++
++void GroupGlobalShortcutField::OnBlur() {
++  hot_key_recording_.RunAndReset();
++  views::Textfield::OnBlur();
++}
++#endif
++
+ void GroupGlobalShortcutField::OnTabGroupChanged(const TabGroupChange& change) {
+   // A new title has its own shortcut, if any.
+   if (change.group == group_ &&
+@@ -175,7 +206,7 @@ void GroupGlobalShortcutField::Apply(std::optional<int> qt_key) {
+   SetInvalid(false);
+   SetText(qt_key ? l10n_util::GetStringFUTF16(
+                        IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_SETTING,
+-                       QtKeyToText(*qt_key))
++                       QtKeyToDisplayText(*qt_key))
+                  : l10n_util::GetStringUTF16(
+                        IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_REMOVING));
+   SetGroupGlobalShortcutInDesktop(
+@@ -195,12 +226,17 @@ void GroupGlobalShortcutField::OnApplied(std::optional<int> qt_key,
+       ShowError(l10n_util::GetStringUTF16(
+           IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_NEEDS_KDE));
+       return;
+-    case GlobalShortcutResult::kKeyInUse:
+-      ShowError(l10n_util::GetStringFUTF16(
+-          IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_IN_USE,
+-          qt_key ? QtKeyToText(*qt_key) : std::u16string(),
+-          base::UTF8ToUTF16(outcome.used_by)));
++    case GlobalShortcutResult::kKeyInUse: {
++      const std::u16string keys =
++          qt_key ? QtKeyToDisplayText(*qt_key) : std::u16string();
++      ShowError(outcome.used_by.empty()
++                    ? l10n_util::GetStringFUTF16(
++                          IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_TAKEN, keys)
++                    : l10n_util::GetStringFUTF16(
++                          IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_IN_USE, keys,
++                          base::UTF8ToUTF16(outcome.used_by)));
+       return;
++    }
+     case GlobalShortcutResult::kFailed:
+       ShowError(l10n_util::GetStringUTF16(
+           IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_FAILED));
+@@ -212,7 +248,7 @@ void GroupGlobalShortcutField::ShowStoredShortcut() {
+   const std::u16string title = GetGroupTitle();
+   const std::optional<int> stored = GetGroupGlobalShortcut(GetPrefs(), title);
+   SetInvalid(false);
+-  SetText(stored ? QtKeyToText(*stored) : std::u16string());
++  SetText(stored ? QtKeyToDisplayText(*stored) : std::u16string());
+   SetEnabled(browser_ && !GroupKeyFromTitle(title).empty());
+ }
+ 
+diff --git a/browser/ui/views/tabs/braver_group_global_shortcut_field.h b/browser/ui/views/tabs/braver_group_global_shortcut_field.h
+index 13ad80d0cc6..357c2502bc2 100644
+--- a/browser/ui/views/tabs/braver_group_global_shortcut_field.h
++++ b/browser/ui/views/tabs/braver_group_global_shortcut_field.h
+@@ -11,9 +11,11 @@
+ #include <string>
+ 
+ #include "base/callback_list.h"
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++#include "build/build_config.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/views/controls/textfield/textfield.h"
+@@ -32,8 +34,8 @@ struct GlobalShortcutOutcome;
+ 
+ // Field in the tab group editor bubble that records a global shortcut for the
+ // group: focus it and press a key combination. Backspace or Delete removes
+-// it. The key opens the group from anywhere, through KDE (see
+-// braver_group_global_shortcut_linux.h). Disabled while the group has no
++// it. The key opens the group from anywhere, through KDE on Linux and the
++// browser itself on macOS (see braver_group_global_shortcut_desktop.h). Disabled while the group has no
+ // title, since shortcuts are keyed by title.
+ class GroupGlobalShortcutField : public views::Textfield,
+                                  public views::TextfieldController,
+@@ -49,6 +51,10 @@ class GroupGlobalShortcutField : public views::Textfield,
+ 
+   // views::View:
+   bool SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) override;
++#if BUILDFLAG(IS_MAC)
++  void OnFocus() override;
++  void OnBlur() override;
++#endif
+ 
+   // views::TextfieldController:
+   bool HandleKeyEvent(views::Textfield* sender,
+@@ -60,6 +66,8 @@ class GroupGlobalShortcutField : public views::Textfield,
+  private:
+   std::u16string GetGroupTitle() const;
+   PrefService* GetPrefs() const;
++  // Sets `qt_key`, unless it is already the group's key.
++  void OnShortcutPressed(int qt_key);
+   void Apply(std::optional<int> qt_key);
+   void OnApplied(std::optional<int> qt_key, GlobalShortcutOutcome outcome);
+   void ShowStoredShortcut();
+@@ -68,9 +76,14 @@ class GroupGlobalShortcutField : public views::Textfield,
+ 
+   raw_ptr<BrowserWindowInterface> browser_;
+   const tab_groups::TabGroupId group_;
+-  // True while KDE is being updated.
++  // True while the shortcut is being set.
+   bool busy_ = false;
+   base::CallbackListSubscription browser_close_subscription_;
++#if BUILDFLAG(IS_MAC)
++  // While focused, registered group keys come here instead of opening
++  // their groups.
++  base::ScopedClosureRunner hot_key_recording_;
++#endif
+   base::WeakPtrFactory<GroupGlobalShortcutField> weak_factory_{this};
+ };
+ 
+diff --git a/browser/ui/views/tabs/braver_group_global_shortcut_field_browsertest.cc b/browser/ui/views/tabs/braver_group_global_shortcut_field_browsertest.cc
+index a48f3ce1920..43b4ef4ffc3 100644
+--- a/browser/ui/views/tabs/braver_group_global_shortcut_field_browsertest.cc
++++ b/browser/ui/views/tabs/braver_group_global_shortcut_field_browsertest.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "brave/browser/ui/tabs/braver_group_global_shortcut.h"
+ #include "brave/grit/brave_generated_resources.h"
++#include "build/build_config.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/browser_tabstrip.h"
+@@ -24,8 +25,9 @@
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/views/widget/widget.h"
+ 
+-// Covers what the field does without KDE. Pressing a full combination talks
+-// to KDE's real shortcut service, so it is left out here.
++// Covers what the field does without the desktop. Pressing a full
++// combination talks to KDE's real shortcut service on Linux, so it is left out
++// here; braver_group_hot_key_service_mac_browsertest.mm covers macOS.
+ class BraverGroupGlobalShortcutFieldBrowserTest : public InProcessBrowserTest {
+  public:
+   void SetUpOnMainThread() override {
+@@ -60,7 +62,7 @@ class BraverGroupGlobalShortcutFieldBrowserTest : public InProcessBrowserTest {
+     return field_->HandleKeyEvent(field_, event);
+   }
+ 
+-  PrefService* prefs() { return browser()->profile()->GetPrefs(); }
++  PrefService* prefs() { return browser()->GetProfile()->GetPrefs(); }
+ 
+  protected:
+   tab_groups::TabGroupId group_ = tab_groups::TabGroupId::GenerateNew();
+@@ -75,7 +77,7 @@ IN_PROC_BROWSER_TEST_F(BraverGroupGlobalShortcutFieldBrowserTest,
+ 
+   braver::SetGroupGlobalShortcut(prefs(), u"Mail", 0x1000004d);
+   SetTitle(u"mail ");
+-  EXPECT_EQ(u"Meta+M", field_->GetText());
++  EXPECT_EQ(braver::QtKeyToDisplayText(0x1000004d), field_->GetText());
+ 
+   // A group without a title cannot have one.
+   SetTitle(u"");
+@@ -86,9 +88,15 @@ IN_PROC_BROWSER_TEST_F(BraverGroupGlobalShortcutFieldBrowserTest,
+ IN_PROC_BROWSER_TEST_F(BraverGroupGlobalShortcutFieldBrowserTest,
+                        AsksForAModifier) {
+   EXPECT_TRUE(Press(ui::VKEY_N));
++#if BUILDFLAG(IS_MAC)
++  EXPECT_EQ(l10n_util::GetStringUTF16(
++                IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_NEEDS_MODIFIER_MAC),
++            field_->GetText());
++#else
+   EXPECT_EQ(l10n_util::GetStringUTF16(
+                 IDS_BRAVER_TAB_GROUP_GLOBAL_SHORTCUT_NEEDS_MODIFIER),
+             field_->GetText());
++#endif
+   EXPECT_TRUE(field_->GetInvalid());
+ 
+   // Modifiers alone wait for the key; Backspace with nothing set restores
+diff --git a/chromium_src/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc b/chromium_src/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+index 9a9e5dbe17d..c202b708806 100644
+--- a/chromium_src/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
++++ b/chromium_src/chrome/browser/ui/views/tabs/groups/tab_group_editor_bubble_view.cc
+@@ -24,8 +24,8 @@ std::unique_ptr<views::View> CreateGroupGlobalShortcutField(
+     const gfx::Insets& control_insets);
+ }  // namespace braver
+ 
+-// Global shortcuts go through KDE, so only on Linux.
+-#if BUILDFLAG(IS_LINUX)
++// Global shortcuts go through KDE on Linux and the browser itself on macOS.
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
+ #define BRAVER_ADD_GROUP_GLOBAL_SHORTCUT_FIELD                          \
+   AddChildView(braver::CreateGroupGlobalShortcutField(browser_, group_, \
+                                                       GetControlInsets()));
+diff --git a/chromium_src/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_mac.mm b/chromium_src/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_mac.mm
+new file mode 100644
+index 00000000000..030b0678751
+--- /dev/null
++++ b/chromium_src/ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_mac.mm
+@@ -0,0 +1,28 @@
++// Copyright (c) 2026 The Braver Authors. All rights reserved.
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include <Carbon/Carbon.h>
++
++namespace {
++
++// Register global hot keys exclusively so RegisterEventHotKey() fails with
++// eventHotKeyExistsErr when another process already holds the key exclusively,
++// and prevents other processes from claiming ours.
++OSStatus RegisterExclusiveEventHotKey(UInt32 inHotKeyCode,
++                                      UInt32 inHotKeyModifiers,
++                                      EventHotKeyID inHotKeyID,
++                                      EventTargetRef inTarget,
++                                      OptionBits inOptions,
++                                      EventHotKeyRef* outRef) {
++  return RegisterEventHotKey(inHotKeyCode, inHotKeyModifiers, inHotKeyID,
++                             inTarget, inOptions | kEventHotKeyExclusive,
++                             outRef);
++}
++
++}  // namespace
++
++#define RegisterEventHotKey RegisterExclusiveEventHotKey
++#include <ui/base/accelerators/global_accelerator_listener/global_accelerator_listener_mac.mm>
++#undef RegisterEventHotKey

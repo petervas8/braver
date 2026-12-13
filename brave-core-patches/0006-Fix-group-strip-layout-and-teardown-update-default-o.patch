@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: "peter.vas" <peter.vas@eset.sk>
 Date: Fri, 20 Nov 2026 10:33:36 +0100
-Subject: [PATCH 06/10] Fix group strip layout and teardown; update default-off
+Subject: [PATCH 06/12] Fix group strip layout and teardown; update default-off
  tests
 
 The horizontal strip prefers (0, h), which Size::IsEmpty() treats as empty,
