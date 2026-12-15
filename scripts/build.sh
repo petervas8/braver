@@ -28,6 +28,10 @@ fi
 # ${extra[*]-}: macOS bash 3.2 treats an empty array as unset under set -u.
 braver_exec_batch "SISO_LIMITS=local=$jobs CARGO_BUILD_JOBS=2 GOFLAGS=-p=2 pnpm run build $config ${extra[*]-} $*"
 
+if braver_is_mac && [[ "$config" == "Release" ]]; then
+  "$BRAVER_ROOT/scripts/brand-macos.sh"
+fi
+
 # Keep the app-menu launcher in place. BRAVER_NO_LAUNCHER=1 skips it.
 if ! braver_is_mac && [[ -z "${BRAVER_NO_LAUNCHER:-}" ]]; then
   "$BRAVER_ROOT/scripts/desktop.sh" install

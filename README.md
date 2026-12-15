@@ -129,7 +129,7 @@ Close Braver before starting a newly built binary. While it runs, a new
 ### macOS Applications launcher
 
 After building Release, run `scripts/install-macos.sh` to install
-`/Applications/Braver.app`. Open **Braver** from Applications or Spotlight.
+`/Applications/Braver.app`. Open **Braver Browser** from Applications or Spotlight.
 The launcher runs the build in your checkout, so keep its volume mounted.
 
 By default, the launcher uses Braver's separate development profile. To use

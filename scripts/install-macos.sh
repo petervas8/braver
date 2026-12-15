@@ -14,12 +14,6 @@ if [[ -e "$app" || -L "$app" ]]; then
   exit 1
 fi
 
-icon="$BRAVER_ROOT/src/out/Release_arm64/Brave Browser.app/Contents/Resources/app.icns"
-if [[ ! -f "$icon" ]]; then
-  echo "Build the macOS Release version with scripts/build.sh first." >&2
-  exit 1
-fi
-
 profile="${BRAVER_PROFILE:-}"
 if [[ -n "$profile" ]]; then
   if [[ ! -r "$profile/Local State" ]]; then
@@ -28,6 +22,8 @@ if [[ -n "$profile" ]]; then
   fi
   profile="$(cd "$profile" && pwd -P)"
 fi
+
+"$BRAVER_ROOT/scripts/brand-macos.sh"
 
 stage="$(mktemp -d "$(dirname "$app")/.braver-install.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
@@ -39,8 +35,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Braver</string>
-  <key>CFBundleDisplayName</key><string>Braver</string>
+  <key>CFBundleName</key><string>Braver Browser</string>
+  <key>CFBundleDisplayName</key><string>Braver Browser</string>
   <key>CFBundleIdentifier</key><string>local.braver.launcher</string>
   <key>CFBundleExecutable</key><string>Braver</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -64,7 +60,7 @@ exec "$launcher" "$@"
 LAUNCHER
 } > "$bundle/Contents/MacOS/Braver"
 chmod 755 "$bundle/Contents/MacOS/Braver"
-cp "$icon" "$bundle/Contents/Resources/app.icns"
+cp "$BRAVER_ROOT/assets/braver-macos.icns" "$bundle/Contents/Resources/app.icns"
 /usr/bin/codesign --sign - "$bundle"
 /usr/bin/codesign --verify "$bundle"
 mv -n "$bundle" "$(dirname "$app")/"
