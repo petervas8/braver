@@ -24,9 +24,10 @@ fi
 if braver_is_mac; then
   # "Brave Browser.app" (Release) or "Brave Browser Development.app".
   binary=""
-  for app in "$out"/Brave*.app; do
+  for app in "$out/Braver Browser.app" "$out"/Brave*.app; do
     [[ "$app" == *Helper* || ! -d "$app" ]] && continue
-    binary="$app/Contents/MacOS/$(basename "$app" .app)"
+    executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+    binary="$app/Contents/MacOS/$executable"
     break
   done
   config_home="$HOME/Library/Application Support/BraveSoftware"

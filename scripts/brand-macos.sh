@@ -3,12 +3,21 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
-app="$BRAVER_ROOT/src/out/Release_arm64/Brave Browser.app"
-plist="$app/Contents/Info.plist"
-if ! braver_is_mac || [[ ! -f "$plist" ]]; then
+out="$BRAVER_ROOT/src/out/Release_arm64"
+source_app="$out/Brave Browser.app"
+target_app="$out/Braver Browser.app"
+if ! braver_is_mac || [[ ! -f "$source_app/Contents/Info.plist" ]]; then
   echo "Build the macOS Release version with scripts/build.sh first." >&2
   exit 1
 fi
+
+# Keep the original bundle path available for incremental builds, and give
+# Launch Services a browser bundle whose filename also carries our name.
+stage="$(mktemp -d "$out/.braver-brand.XXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+app="$stage/Braver Browser.app"
+cp -cRP "$source_app" "$app"
+plist="$app/Contents/Info.plist"
 
 cp "$BRAVER_ROOT/assets/braver-macos.icns" "$app/Contents/Resources/braver.icns"
 /usr/bin/plutil -replace CFBundleName -string 'Braver Browser' "$plist"
@@ -31,3 +40,13 @@ guard let icon = NSImage(contentsOfFile: iconPath),
     exit(1)
 }
 SWIFT
+
+if [[ -d "$target_app" ]]; then
+  mv "$target_app" "$stage/previous.app"
+fi
+if ! mv "$app" "$target_app"; then
+  if [[ -d "$stage/previous.app" ]]; then
+    mv "$stage/previous.app" "$target_app"
+  fi
+  exit 1
+fi
