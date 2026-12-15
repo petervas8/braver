@@ -126,6 +126,22 @@ Set `BRAVER_NO_LAUNCHER=1` to keep `scripts/build.sh` from installing it.
 Close Braver before starting a newly built binary. While it runs, a new
 `scripts/run.sh` only opens a window in the running browser.
 
+### macOS Applications launcher
+
+After building Release, run `scripts/install-macos.sh` to install
+`/Applications/Braver.app`. Open **Braver** from Applications or Spotlight.
+The launcher runs the build in your checkout, so keep its volume mounted.
+
+By default, the launcher uses Braver's separate development profile. To use
+an existing copy of your Brave profiles, set its path during installation:
+
+```bash
+BRAVER_PROFILE=/Volumes/braver/brave-profile/Brave-Browser scripts/install-macos.sh
+```
+
+Choose the copied folder containing `Local State`. Brave and Braver each write
+to their own data folder.
+
 ### Separate profile (default)
 
 Braver uses its own profile folder,
