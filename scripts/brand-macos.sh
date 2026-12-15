@@ -17,3 +17,17 @@ cp "$BRAVER_ROOT/assets/braver-macos.icns" "$app/Contents/Resources/braver.icns"
 if /usr/bin/plutil -extract CFBundleIconName raw "$plist" >/dev/null 2>&1; then
   /usr/bin/plutil -remove CFBundleIconName "$plist"
 fi
+
+# A Finder custom icon also overrides the icon from the compiled asset
+# catalog, which recent macOS versions can prefer over CFBundleIconFile.
+/usr/bin/swift - "$app" "$BRAVER_ROOT/assets/braver-macos.icns" <<'SWIFT'
+import AppKit
+
+let appPath = CommandLine.arguments[1]
+let iconPath = CommandLine.arguments[2]
+guard let icon = NSImage(contentsOfFile: iconPath),
+      NSWorkspace.shared.setIcon(icon, forFile: appPath, options: []) else {
+    FileHandle.standardError.write(Data("Could not set the Braver app icon.\n".utf8))
+    exit(1)
+}
+SWIFT
